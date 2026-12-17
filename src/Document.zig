@@ -401,3 +401,53 @@ test "insertBefore and remove keep the sibling links consistent" {
     try testing.expectEqual(c, doc.node(a).prev_sibling);
     try testing.expectEqual(b, doc.node(.root).first_child);
 }
+
+test "moving subtrees agrees with an ordered list of children per node" {
+    var doc: Document = try .init(testing.allocator, .fragment);
+    defer doc.deinit();
+    var nodes: [10]Node.Index = undefined;
+    nodes[0] = .root;
+    for (nodes[1..]) |*id| id.* = try doc.create(.{ .element = .init(.html, "div", .div, &.{}) });
+
+    var lists: [nodes.len]ArrayList(Node.Index) = @splat(.empty);
+    defer for (&lists) |*list| list.deinit(testing.allocator);
+    var prng = std.Random.DefaultPrng.init(0x5eed_d0c5);
+    const rand = prng.random();
+    for (0..400) |_| {
+        const i = rand.intRangeLessThan(usize, 1, nodes.len);
+        const child = nodes[i];
+        doc.remove(child);
+        for (&lists) |*list| {
+            if (mem.findScalar(Node.Index, list.items, child)) |pos| _ = list.orderedRemove(pos);
+        }
+        try testing.expectEqual(Node.Index.none, doc.node(child).parent);
+        try testing.expectEqual(Node.Index.none, doc.node(child).prev_sibling);
+        try testing.expectEqual(Node.Index.none, doc.node(child).next_sibling);
+
+        // Choosing an earlier node as parent rules out cycles, even in detached subtrees.
+        if (rand.uintLessThan(u8, 4) != 0) {
+            const p = rand.uintLessThan(usize, i);
+            const list = &lists[p];
+            const slot = rand.intRangeAtMost(usize, 0, list.items.len);
+            if (slot == list.items.len) {
+                doc.append(nodes[p], child);
+            } else {
+                doc.insertBefore(nodes[p], child, list.items[slot]);
+            }
+            try list.insert(testing.allocator, slot, child);
+        }
+
+        for (nodes, lists) |parent, list| {
+            var it = doc.children(parent);
+            var prev: Node.Index = .none;
+            for (list.items) |id| {
+                try testing.expectEqual(id, it.next());
+                try testing.expectEqual(parent, doc.node(id).parent);
+                try testing.expectEqual(prev, doc.node(id).prev_sibling);
+                prev = id;
+            }
+            try testing.expectEqual(null, it.next());
+            try testing.expectEqual(prev, doc.node(parent).last_child);
+        }
+    }
+}
