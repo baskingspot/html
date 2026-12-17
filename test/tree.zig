@@ -3,11 +3,9 @@
 //!
 //! `test/wpt-tree-construction/` holds the `.dat` files of WPT's
 //! `html/syntax/parsing/resources`, whose format its `README.md` describes.
-//! Every case runs in each scripting mode it allows, twice: with the whole
-//! input fed at once and fed one byte at a time. Both runs must build the
-//! expected tree, which also proves that splitting the input never changes
-//! the result. Parse errors are not compared; the parser does not report the
-//! tree construction stage's.
+//! For each scripting mode a case allows, compare a one-shot parse with
+//! a bytewise parse, then check the tree against WPT. The parser does not
+//! report tree construction errors, so the tests do not compare them.
 //!
 //! The tests read the corpus from the build root, so `build.zig` sets the test
 //! runner's working directory.
@@ -24,6 +22,7 @@ const Node = html.Node;
 const Parser = html.Parser;
 
 const suite = @import("corpus.zig");
+const parseBoth = @import("documents.zig").parseBoth;
 
 const corpus = "test/wpt-tree-construction";
 const max_file_size = 16 * 1024 * 1024;
@@ -83,12 +82,10 @@ const known_divergences = [_]struct { file: []const u8, data: []const u8, tree: 
 };
 
 const both = [_]Parser.Scripting{ .enabled, .disabled };
-const Feed = enum { whole, bytewise };
 
 const Stats = struct {
     runs: u32 = 0,
     tree_failures: u32 = 0,
-    stream_failures: u32 = 0,
     known: u32 = 0,
     stale: u32 = 0,
     hits: [known_divergences.len][both.len]u32 = @splat(@splat(0)),
@@ -125,14 +122,12 @@ test "the web-platform-tests tree construction corpus" {
     }
     if (!selection.replay) checkCoverage(&stats);
     std.debug.print(
-        "wpt tree construction: {d} runs, {d} tree failures, {d} streaming differences, " ++
+        "wpt tree construction: {d} runs, {d} tree failures, " ++
             "{d} known divergences, {d} stale divergences, {d} divergence coverage failures\n",
-        .{ stats.runs, stats.tree_failures, stats.stream_failures, stats.known, stats.stale, stats.coverage_failures },
+        .{ stats.runs, stats.tree_failures, stats.known, stats.stale, stats.coverage_failures },
     );
     try selection.check(stats.runs, 3898);
-    if (stats.tree_failures + stats.stream_failures + stats.stale + stats.coverage_failures != 0) {
-        return error.CorpusMismatch;
-    }
+    if (stats.tree_failures + stats.stale + stats.coverage_failures != 0) return error.CorpusMismatch;
 }
 
 fn checkCoverage(stats: *Stats) void {
@@ -320,10 +315,7 @@ fn expectTree(context: ?[]const u8, data: []const u8, expected: []const u8) !voi
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const case: Case = .{ .data = data, .fragment = context, .scripting = null, .expected = expected };
-    for ([_]Feed{ .whole, .bytewise }) |feed| {
-        const actual = try build(arena.allocator(), case, .enabled, feed);
-        try testing.expectEqualStrings(expected, actual.tree);
-    }
+    try testing.expectEqualStrings(expected, try build(arena.allocator(), case, .enabled));
 }
 
 /// The cases of one `.dat` file. A case starts at a `#data` or
@@ -376,31 +368,23 @@ fn runCase(a: Allocator, file: []const u8, ordinal: usize, case: Case, stats: *S
         errdefer std.debug.print("scripting {t}, input \"{f}\"\nreplay: zig build test-tree -Dcase={s}:{d}\n", .{
             scripting, std.zig.fmtString(case.data), file, ordinal,
         });
-        const full = try build(a, case, scripting, .whole);
-        const split = try build(a, case, scripting, .bytewise);
-        try testing.expectEqual(full.mode, split.mode);
-        const whole = full.tree;
-        const bytewise = split.tree;
-        const matches = mem.eql(u8, whole, case.expected);
+        const tree = try build(a, case, scripting);
+        const matches = mem.eql(u8, tree, case.expected);
         if (knownDivergence(file, case)) |i| {
             stats.hits[i][@backingInt(scripting)] += 1;
             const pinned = known_divergences[i].tree;
             if (matches) {
                 stats.stale += 1;
-                report(stats, file, ordinal, case, scripting, "stale divergence (matches WPT)", pinned, whole);
-            } else if (!mem.eql(u8, pinned, whole)) {
+                report(stats, file, ordinal, case, scripting, "stale divergence (matches WPT)", pinned, tree);
+            } else if (!mem.eql(u8, pinned, tree)) {
                 stats.tree_failures += 1;
-                report(stats, file, ordinal, case, scripting, "changed divergence", pinned, whole);
+                report(stats, file, ordinal, case, scripting, "changed divergence", pinned, tree);
             } else {
                 stats.known += 1;
             }
         } else if (!matches) {
             stats.tree_failures += 1;
-            report(stats, file, ordinal, case, scripting, "tree mismatch", case.expected, whole);
-        }
-        if (!mem.eql(u8, whole, bytewise)) {
-            stats.stream_failures += 1;
-            report(stats, file, ordinal, case, scripting, "bytewise mismatch against whole", whole, bytewise);
+            report(stats, file, ordinal, case, scripting, "tree mismatch", case.expected, tree);
         }
     }
 }
@@ -445,28 +429,15 @@ fn report(
     }
 }
 
-const Output = struct { tree: []const u8, mode: Document.Mode };
-
 /// Parse the case and dump the tree the way the corpus writes it.
-fn build(a: Allocator, case: Case, scripting: Parser.Scripting, feed: Feed) !Output {
-    const options: Parser.Options = .{ .scripting = scripting };
-    var parser: Parser = if (case.fragment) |context|
-        try .initFragment(testing.allocator, parseContext(context), options)
-    else
-        try .init(testing.allocator, options);
-    defer parser.deinit();
-    switch (feed) {
-        .whole => try parser.feed(case.data),
-        .bytewise => for (0..case.data.len) |i| try parser.feed(case.data[i..][0..1]),
-    }
-    var doc = try parser.finish();
+fn build(a: Allocator, case: Case, scripting: Parser.Scripting) ![]const u8 {
+    const context = if (case.fragment) |name| parseContext(name) else null;
+    var doc = try parseBoth(case.data, context, .{ .scripting = scripting });
     defer doc.deinit();
-    const root = std.meta.activeTag(doc.node(.root).data);
-    try testing.expect(if (case.fragment != null) root == .fragment else root == .document);
 
     var out: ArrayList(u8) = .empty;
     try dump(a, &doc, .root, 0, &out);
-    return .{ .tree = mem.trimEnd(u8, out.items, "\n"), .mode = doc.mode };
+    return mem.trimEnd(u8, out.items, "\n");
 }
 
 fn parseContext(context: []const u8) Parser.Context {

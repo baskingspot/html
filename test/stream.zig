@@ -7,6 +7,8 @@ const testing = std.testing;
 const html = @import("html");
 const testingx = @import("testingx");
 
+const parseBoth = @import("documents.zig").parseBoth;
+
 test "splitting the input preserves tokens and parse errors" {
     try testingx.fuzzBytes({}, 1024, checkTokens, .{ .corpus = &.{
         "<!\u{fdd0}>\r\n\xf0\x9f\x8c",
@@ -65,29 +67,7 @@ test "splitting the input preserves documents and fragments" {
 fn checkTrees(_: void, input: []const u8) !void {
     const contexts = [_]?html.Parser.Context{ null, .init(.svg, "foreignObject") };
     for (contexts) |context| {
-        var whole = if (context) |c|
-            try html.parseFragment(testing.allocator, input, c, .{})
-        else
-            try html.parse(testing.allocator, input, .{});
-        defer whole.deinit();
-        var parser = if (context) |c|
-            try html.Parser.initFragment(testing.allocator, c, .{})
-        else
-            try html.Parser.init(testing.allocator, .{});
-        defer parser.deinit();
-        for (0..input.len) |i| try parser.feed(input[i..][0..1]);
-        var split = try parser.finish();
-        defer split.deinit();
-
-        try testing.expectEqual(whole.mode, split.mode);
-        try testing.expectEqual(whole.nodes.items.len, split.nodes.items.len);
-        for (whole.nodes.items, split.nodes.items) |node, actual| {
-            // Only spare capacity depends on how many appends built a text node.
-            var expected = node;
-            if (node.data == .text and actual.data == .text) {
-                expected.data.text.capacity = actual.data.text.capacity;
-            }
-            try testing.expectEqualDeep(expected, actual);
-        }
+        var doc = try parseBoth(input, context, .{});
+        doc.deinit();
     }
 }
