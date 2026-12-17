@@ -17,12 +17,12 @@ test:
 fuzz BUDGET="10K":
     #!/usr/bin/env bash
     set -euo pipefail
-    # Zig 0.17.1 can print a successful build summary even after saving
-    # a crashing input. Check the diagnostics as testingx's fuzz-run does.
+    # Zig 0.17.1 can exit successfully after a crash. If saving the
+    # input fails, the file error can replace the crash diagnostic.
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     zig build fuzz --fuzz={{ quote(BUDGET) }} 2>&1 | tee "$log"
-    if grep -Eq 'failed with error\.|terminated with signal|input saved to ' "$log"; then
+    if grep -Eq '^error:|failed with error\.|terminated with signal|input saved to ' "$log"; then
         echo 'fuzz: Zig reported a failure but exited successfully' >&2
         exit 1
     fi
