@@ -79,7 +79,7 @@ func main() {
 	if *count < 1 {
 		fail("-count needs a positive integer")
 	}
-	if flag.NArg() == 1 && flag.Arg(0) == "check" {
+	if flag.NFlag() == 0 && flag.NArg() == 1 && flag.Arg(0) == "check" {
 		check(load())
 		return
 	}
