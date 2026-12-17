@@ -20,9 +20,9 @@ The Rust arm's global allocator counts allocations for `check`. Outside `check`,
 
 ## Equivalence
 
-`just bench-compare` runs every arm's `check` first and diffs the node counts: elements, attributes, text nodes, text bytes, and comments. On every page of the corpus the three trees agree, so the rows time the same work. The allocation columns are not compared; each language counts differently.
+`just bench-compare` runs every arm's `check` first. It stops before timing if the counts of elements, attributes, text nodes, text bytes, or comments differ. Matching counts check that the arms do comparable work, but do not prove that the trees are identical. The allocation columns are not compared; each language counts differently.
 
-x/net/html refuses documents nested deeper than 512 elements, so the Go arm has no `nested-divs` row. It prints a `# SKIP` comment instead.
+x/net/html refuses documents nested deeper than 512 elements. The check accepts that specific error only for Go on `nested-divs`. Zig and Rust must still agree on that document. Go prints a `# SKIP` comment instead of a timing row.
 
 ## Corpus
 

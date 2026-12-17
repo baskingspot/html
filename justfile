@@ -94,14 +94,22 @@ bench-compare ROUNDS="10": bench-corpus
     cargo build --quiet --release --locked --manifest-path bench/rust/Cargo.toml
     cp bench/rust/target/release/parse-rust zig-out/bin/
     arms=(zig go rust)
-    # The trees must match before their timings mean anything.
+    # Only Go's depth limit on nested-divs can stand in for node counts.
     for arm in "${arms[@]}"; do zig-out/bin/parse-$arm check > "$out/check-$arm.txt"; done
+    depth='nested-divs error="html: open stack of elements exceeds 512 nodes"'
+    cut -f1 "$out/check-zig.txt" > "$out/counts-zig.txt"
     for arm in go rust; do
-        if ! diff <(cut -f1 "$out/check-zig.txt") <(cut -f1 "$out/check-$arm.txt") > "$out/check-diff-$arm.txt"; then
-            echo "node counts differ between zig and $arm:"; cat "$out/check-diff-$arm.txt"
+        expected="$out/counts-zig.txt"
+        if [ "$arm" = go ] && grep -Fxq "$depth" "$out/check-go.txt"; then
+            expected="$out/expected-go.txt"
+            sed "s|^nested-divs elements=.*|$depth|" "$out/counts-zig.txt" > "$expected"
         fi
+        cut -f1 "$out/check-$arm.txt" > "$out/counts-$arm.txt"
+        diff -u "$expected" "$out/counts-$arm.txt"
     done
-    paste "$out"/check-{zig,go,rust}.txt | awk -F'\t' '{ print $1 "\n  zig  " $2 "\n  go   " $4 "\n  rust " $6 }'
+    paste "$out"/check-{zig,go,rust}.txt | awk -F'\t' '{
+        print $1 "\n  zig  " $2 "\n  go   " (NF == 5 ? $3 : $4) "\n  rust " $NF
+    }'
     # The last core, and one round of each arm at a time in a rotating order,
     # so drift on the machine lands on every arm alike.
     core=$(( $(nproc) - 1 ))
