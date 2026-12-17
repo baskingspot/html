@@ -761,7 +761,7 @@ fn inBodyStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             self.skip = .newline;
             self.frameset_ok = .not_ok;
         },
-        .form => try self.formStartTag(t),
+        .form => try self.formStartTag(t, .body),
         .li, .dd, .dt => try self.listItemStartTag(t),
         .plaintext => {
             self.closePInButtonScope();
@@ -902,12 +902,13 @@ fn mergeAttributes(self: *Parser, node: Node.Index, attributes: []Attribute) All
     e.attributes = merged.items;
 }
 
-fn formStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
+fn formStartTag(self: *Parser, t: *const TagToken, rule: enum { body, table }) Allocator.Error!void {
     const in_template = self.parsingTemplateContents();
     if (self.form != .none and !in_template) return;
-    self.closePInButtonScope();
+    if (rule == .body) self.closePInButtonScope();
     const form = try self.insertHtml(t);
     if (!in_template) self.form = form;
+    if (rule == .table) _ = self.open.pop();
 }
 
 fn listItemStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
@@ -1252,11 +1253,7 @@ fn inTableStartTag(self: *Parser, tok: *Token, t: *TagToken) Allocator.Error!?Ne
             return .done;
         },
         .form => {
-            const in_template = self.parsingTemplateContents();
-            if (self.form != .none and !in_template) return .done;
-            const form = try self.insertHtml(t);
-            if (!in_template) self.form = form;
-            _ = self.open.pop();
+            try self.formStartTag(t, .table);
             return .done;
         },
         else => return null,
