@@ -8,7 +8,7 @@ This project is incubating. It is unstable, its API will change, and it is not r
 
 std has no HTML parser, and the Zig ones that follow the standard are GPL or stop short of it. This package implements the standard's parsing algorithm itself and checks it against the suites browsers use. Neither the tokenizer nor the parser does I/O, and both take input in any split, so a document can stream through them from a socket.
 
-The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, including processing instructions. Four runs differ on parse errors. Tree construction builds the expected tree for 1,963 of the 1,967 web-platform-tests cases (3,898 runs across both scripting modes). The other four need DOM behavior beyond parsing.
+The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, including processing instructions. Twenty runs differ on parse errors, 16 only in the position of EOF. Tree construction builds the expected tree for 1,963 of the 1,967 web-platform-tests cases (3,898 runs across both scripting modes). The other four need DOM behavior beyond parsing.
 
 - [The parser](#the-parser): `parse` and `Parser` run tree construction and return a `Document`, with the elements the markup implies.
 - [The document tree](#the-document-tree): `Document` is one array of nodes linked by index, with every string in one arena.
@@ -167,6 +167,8 @@ Callers that build a tree need to put the tokenizer into the text states by hand
 - The tokenizer corpus is `test/html5lib-tests/tokenizer/`, vendored at a pinned commit. Each case runs in every initial state it specifies, except for four inputs with lone surrogates that UTF-8 cannot represent.
 - The tree construction corpus is `test/wpt-tree-construction/`, vendored from web-platform-tests. Each case runs with scripting enabled and disabled unless it specifies one mode.
 - `xmlViolation.test` is excluded. Its expectations assume the "coercing an HTML DOM into an infoset" tweaks, which are not tokenizing.
+
+For an unfinished processing instruction such as `<?a a`, the tokenizer reports `eof_in_processing_instruction` at the end of input (column 6). [Sixteen tests](https://github.com/html5lib/html5lib-tests/issues/202) put that error at the end of the target (column 4). Three other tests expect a retired error code for `<?`, and one expects two errors at the same position in the opposite order.
 
 A case whose expectations contradict the standard or the rest of the corpus goes in `known_divergences` in `test/tokenizer.zig` or `test/tree.zig`, with the reason. The test fails when a listed case starts passing, so the list cannot outlive the problem.
 

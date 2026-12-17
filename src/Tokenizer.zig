@@ -318,10 +318,6 @@ doctype_present: std.EnumSet(DoctypeField),
 force_quirks: bool,
 pi_target: ArrayList(u8),
 pi_data: ArrayList(u8),
-/// Where the processing instruction token was created, which is where
-/// html5lib-tests places an end of file inside its data.
-pi_line: u32,
-pi_column: u32,
 char_ref_code: u32,
 ready: ?Ready,
 returned: Returned,
@@ -360,8 +356,6 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .force_quirks = false,
         .pi_target = .empty,
         .pi_data = .empty,
-        .pi_line = 1,
-        .pi_column = 1,
         .char_ref_code = 0,
         .ready = null,
         .returned = .nothing,
@@ -612,14 +606,10 @@ fn lookahead(self: *const Tokenizer, pattern: []const u8, case: Case) ?Lookahead
 }
 
 fn fail(self: *Tokenizer, code: ErrorCode) void {
-    self.failAt(code, self.line, self.column);
-}
-
-fn failAt(self: *Tokenizer, code: ErrorCode, line: u32, column: u32) void {
     @branchHint(.cold);
     if (self.options.errors == .ignore) return;
     // `next` reserved room for a step's worth of errors before the step.
-    self.errors.appendAssumeCapacity(.{ .code = code, .line = line, .column = column });
+    self.errors.appendAssumeCapacity(.{ .code = code, .line = self.line, .column = self.column });
 }
 
 // Emitting
@@ -1846,18 +1836,12 @@ fn cdataSection(self: *Tokenizer) Allocator.Error!Progress {
 
 fn processingInstruction(self: *Tokenizer) Allocator.Error!Progress {
     const c = self.peek() orelse return .need_input;
-    const state = self.state;
-    if (c.cp == eof and state != .after_processing_instruction_target) {
-        switch (state) {
-            .processing_instruction_data, .processing_instruction_questionable => {
-                self.failAt(.eof_in_processing_instruction, self.pi_line, self.pi_column);
-            },
-            else => self.fail(.eof_in_processing_instruction),
-        }
+    if (c.cp == eof) {
+        self.fail(.eof_in_processing_instruction);
         self.emitEof();
         return .more;
     }
-    switch (state) {
+    switch (self.state) {
         .processing_instruction_open => if (isAsciiAlpha(c.cp) or c.cp == '_') {
             self.state = .processing_instruction_target;
         } else {
@@ -1900,8 +1884,6 @@ fn processingInstructionTarget(self: *Tokenizer, c: Char) Allocator.Error!void {
             self.pi_target.clearRetainingCapacity();
             try self.pi_target.appendSlice(self.gpa, target);
             self.pi_data.clearRetainingCapacity();
-            self.pi_line = self.line;
-            self.pi_column = self.column;
             self.state = .after_processing_instruction_target;
         },
         else => if (c.cp < 0x80 and (ascii.isAlphanumeric(@intCast(c.cp)) or c.cp == '-' or c.cp == '_')) {
@@ -2263,6 +2245,21 @@ test "the input error after <! precedes the comment error at every split" {
             .{ .code = .incorrectly_opened_comment, .line = 1, .column = 3 },
         }, tokenizer.errors.items);
     }
+}
+
+test "an unfinished processing instruction reports the position of EOF" {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+    defer tokenizer.deinit();
+    try tokenizer.feed("<?pi \r");
+    try testing.expectEqual(null, try tokenizer.next());
+    try tokenizer.feed("\n\u{1F34A}\u{FDD0}?");
+    try testing.expectEqual(null, try tokenizer.next());
+    tokenizer.finish();
+    try testing.expectEqual(.eof, try tokenizer.next());
+    try testing.expectEqualSlices(ParseError, &.{
+        .{ .code = .noncharacter_in_input_stream, .line = 2, .column = 3 },
+        .{ .code = .eof_in_processing_instruction, .line = 2, .column = 5 },
+    }, tokenizer.errors.items);
 }
 
 test "named references are ready as soon as the semicolon arrives" {

@@ -35,24 +35,49 @@ const files = [_][]const u8{
 };
 
 /// Where the corpus contradicts the standard or itself, check the exact
-/// errors we expect instead. The tokens must still match the corpus.
-const known_divergences = [_]struct {
+/// errors we expect instead. Match the input, since test3.test repeats
+/// descriptions for different inputs. Tokens still have to match.
+const Divergence = struct {
     file: []const u8,
-    description: []const u8,
+    input: []const u8,
     reason: []const u8,
     errors: []const []const u8 = &.{invalid_target},
-}{
-    .{ .file = "domjs.test", .description = "CR in bogus comment state", .reason = unexpected_question_mark },
-    .{ .file = "domjs.test", .description = "CRLF in bogus comment state", .reason = unexpected_question_mark },
-    .{ .file = "domjs.test", .description = "CRLFLF in bogus comment state", .reason = unexpected_question_mark },
+    runs: u32 = 1,
+};
+
+const known_divergences = [_]Divergence{
+    .{ .file = "domjs.test", .input = "<?\r", .reason = unexpected_question_mark },
+    .{ .file = "domjs.test", .input = "<?\r\n", .reason = unexpected_question_mark },
+    .{ .file = "domjs.test", .input = "<?\r\n\n", .reason = unexpected_question_mark },
     .{
         .file = "test3.test",
-        .description = "<?\\u000B",
+        .input = "<?\x0b",
         .errors = &.{ "control-character-in-input-stream 1:3", invalid_target },
         .reason = "puts the tokenizer error before the input stream error at the same position, " ++
             "where `<\\u000B`, `</\\u000B`, and `<!\\u000B` in the same file put it after",
     },
+    piEof("<?a a", 2),
+    piEof("<?b b", 2),
+    piEof("<?y y", 2),
+    piEof("<?z z", 2),
+    piEof("<?A A", 2),
+    piEof("<?B B", 2),
+    piEof("<?Y Y", 2),
+    piEof("<?Z Z", 1),
+    piEof("<?Z Z?", 1),
 };
+
+// html5lib/html5lib-tests#202: seven inputs occur twice. These are all
+// single-line ASCII inputs, so the EOF column is one past the last byte.
+fn piEof(comptime input: []const u8, runs: u32) Divergence {
+    return .{
+        .file = "test3.test",
+        .input = input,
+        .reason = "places the EOF error at the end of the target instead of the end of the input",
+        .errors = &.{std.fmt.comptimePrint("eof-in-processing-instruction 1:{d}", .{input.len + 1})},
+        .runs = runs,
+    };
+}
 
 const invalid_target = "invalid-first-character-of-processing-instruction-target 1:3";
 const unexpected_question_mark = "expects unexpected-question-mark-instead-of-tag-name, " ++
@@ -67,7 +92,7 @@ const Stats = struct {
     error_failures: u32 = 0,
     stream_failures: u32 = 0,
     known: u32 = 0,
-    seen: [known_divergences.len]bool = @splat(false),
+    seen: [known_divergences.len]u32 = @splat(0),
     stale: u32 = 0,
     reports: u32 = 0,
 };
@@ -93,9 +118,11 @@ test "the html5lib-tests tokenizer corpus" {
         }
     }
     for (known_divergences, stats.seen) |known, seen| {
-        if (seen) continue;
+        if (seen == known.runs) continue;
         stats.stale += 1;
-        std.debug.print("{s}: missing divergence: {s}\n", .{ known.file, known.description });
+        std.debug.print("{s}: expected {d} runs of \"{f}\", found {d}\n", .{
+            known.file, known.runs, std.zig.fmtString(known.input), seen,
+        });
     }
     std.debug.print(
         "html5lib tokenizer: {d} runs, {d} skipped, {d} token failures, {d} error failures, " ++
@@ -134,8 +161,8 @@ fn runCase(a: Allocator, file: []const u8, case: json.ObjectMap, stats: *Stats) 
             report(stats, file, description, name, "tokens", expected.tokens, whole.tokens);
         }
         const errors = for (known_divergences, 0..) |known, i| {
-            if (!mem.eql(u8, known.file, file) or !mem.eql(u8, known.description, description)) continue;
-            stats.seen[i] = true;
+            if (!mem.eql(u8, known.file, file) or !mem.eql(u8, known.input, input)) continue;
+            stats.seen[i] += 1;
             if (sameLines(whole.errors, expected.errors)) {
                 stats.stale += 1;
                 report(stats, file, description, name, "stale divergence", expected.errors, whole.errors);

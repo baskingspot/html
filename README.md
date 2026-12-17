@@ -11,7 +11,7 @@ This project is incubating. It is unstable, its API will change, and it is not r
 
 std has no HTML parser, and the Zig ones that follow the standard are GPL or stop short of it. This package implements the standard's parsing algorithm itself and checks it against the suites browsers use. Neither the tokenizer nor the parser does I/O, and both take input in any split, so a document can stream through them from a socket.
 
-The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, including processing instructions. Four runs differ on parse errors. Tree construction builds the expected tree for 1,963 of the 1,967 web-platform-tests cases (3,898 runs across both scripting modes). The other four need DOM behavior beyond parsing (see Not implemented).
+The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, including processing instructions. Twenty runs differ on parse errors, 16 only in the position of EOF. Tree construction builds the expected tree for 1,963 of the 1,967 web-platform-tests cases (3,898 runs across both scripting modes). The other four need DOM behavior beyond parsing (see Not implemented).
 
 ```zig
 var doc = try html.parse(gpa, "<p class=intro>Hello, <b>world</b>", .{});
