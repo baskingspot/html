@@ -2233,6 +2233,34 @@ test "dropped attributes leave the preceding value intact" {
     }), tag.attributes);
 }
 
+test "malformed UTF-8 leaves HTML delimiters for the tokenizer at every split" {
+    // E0 9F BF is overlong and ED A0 80 encodes a surrogate. Each byte
+    // becomes a replacement, unlike the single unfinished prefix at EOF.
+    const input = "\xe2\x82&amp;\xc2\r\n\u{10000}\xe0\x9f\xbf\xed\xa0\x80\xf0\x90\x80<1\xe2\x82";
+    const r = "\u{FFFD}";
+    const triple = r ++ r ++ r;
+    for (0..input.len + 1) |cut| {
+        errdefer print("split at byte {d}\n", .{cut});
+        var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+        defer tokenizer.deinit();
+        var expected: []const u8 = r ++ "&" ++ r ++ "\n\u{10000}" ++ triple ++ triple ++ r ++ "<1";
+        for ([_][]const u8{ input[0..cut], input[cut..] }) |chunk| {
+            try tokenizer.feed(chunk);
+            while (try tokenizer.next()) |tok| {
+                try testing.expect(tok == .text and mem.startsWith(u8, expected, tok.text));
+                expected = expected[tok.text.len..];
+            }
+        }
+        try testing.expectEqualStrings("", expected);
+        tokenizer.finish();
+        try testing.expectEqualStrings(r, (try tokenizer.next()).?.text);
+        try testing.expectEqual(.eof, try tokenizer.next());
+        try testing.expectEqualSlices(ParseError, &.{
+            .{ .code = .invalid_first_character_of_tag_name, .line = 2, .column = 11 },
+        }, tokenizer.errors.items);
+    }
+}
+
 test "the input error after <! precedes the comment error at every split" {
     const input = "<!\u{FDD0}>";
     for (0..input.len) |cut| {
