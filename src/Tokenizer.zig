@@ -2235,6 +2235,12 @@ test "dropped attributes leave the preceding value intact" {
         .{ .name = "y", .value = "" },
         .{ .name = "z", .value = "last" },
     }), tag.attributes);
+
+    // Tree construction ignores these fields, and html5lib omits them.
+    try tokenizer.feed("</a x=one X=two />");
+    const end = (try tokenizer.next()).?.end_tag;
+    try testing.expect(end.self_closing);
+    try testing.expectEqualDeep(@as([]const Attribute, &.{.{ .name = "x", .value = "one" }}), end.attributes);
 }
 
 test "malformed UTF-8 leaves HTML delimiters for the tokenizer at every split" {

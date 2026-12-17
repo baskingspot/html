@@ -94,8 +94,8 @@ const TagToken = struct {
     /// Always `Tag.fromName(name)`: a rule that renames the token updates both.
     tag: Tag,
     name: []const u8,
-    attributes: []Attribute,
-    self_closing: bool,
+    attributes: []Attribute = &.{},
+    self_closing: bool = false,
 };
 
 /// A token as tree construction sees it.
@@ -144,7 +144,7 @@ frameset_ok: FramesetOk,
 foster: Foster,
 skip: Skip,
 run: Run,
-/// The current tag token's attributes, which the rules adjust in place.
+/// The current start tag's attributes, which the rules adjust in place.
 attributes: ArrayList(Attribute),
 /// Only these two elements can gain attributes after insertion. Keep the
 /// growing lists in the document arena, like text, and expose their slices.
@@ -288,8 +288,8 @@ fn process(self: *Parser, token: Tokenizer.Token) Allocator.Error!void {
                 rest = rest[chars.data.len..];
             }
         },
-        .start_tag => |t| try self.dispatch(.{ .start_tag = try self.tagToken(t) }),
-        .end_tag => |t| try self.dispatch(.{ .end_tag = try self.tagToken(t) }),
+        .start_tag => |t| try self.dispatch(.{ .start_tag = try self.startTag(t) }),
+        .end_tag => |t| try self.dispatch(.{ .end_tag = .{ .tag = .fromName(t.name), .name = t.name } }),
         .doctype => |d| try self.dispatch(.{ .doctype = d }),
         .comment => |c| try self.dispatch(.{ .comment = c }),
         .processing_instruction => |pi| try self.dispatch(.{ .processing_instruction = pi }),
@@ -333,7 +333,7 @@ fn classOf(byte: u8) CharClass {
     };
 }
 
-fn tagToken(self: *Parser, t: Tokenizer.Tag) Allocator.Error!TagToken {
+fn startTag(self: *Parser, t: Tokenizer.Tag) Allocator.Error!TagToken {
     self.attributes.clearRetainingCapacity();
     try self.attributes.ensureUnusedCapacity(self.gpa, t.attributes.len);
     for (t.attributes) |a| {
@@ -349,7 +349,7 @@ fn tagToken(self: *Parser, t: Tokenizer.Tag) Allocator.Error!TagToken {
 
 /// A token the rules make up, such as the `tbody` start tag `<tr>` implies.
 fn fake(tag: Tag) TagToken {
-    return .{ .tag = tag, .name = @tagName(tag), .attributes = &.{}, .self_closing = false };
+    return .{ .tag = tag, .name = @tagName(tag) };
 }
 
 /// `<![CDATA[` opens a CDATA section only in foreign content.
