@@ -278,8 +278,8 @@ const replacement: u21 = 0xFFFD;
 /// The result of one state machine step.
 const Progress = enum { more, need_input, emit_text };
 
-/// The most parse errors one step can report: an input stream error, then a
-/// missing attribute value and the two end tag errors when it ends a tag.
+/// Reserve for an input stream error, a state error and both end tag
+/// errors, even though these don't all occur on the same character.
 const max_errors_per_step = 4;
 
 /// Whether a lookahead compares ASCII letters regardless of case.
@@ -420,7 +420,8 @@ pub fn setLastStartTag(self: *Tokenizer, name: []const u8) Allocator.Error!void 
 }
 
 /// The next token, or null when the tokenizer needs more input. After `eof`
-/// every call returns `eof` again.
+/// every call returns `eof` again. The token borrows its slices from the
+/// tokenizer. Copy any you need to keep before calling `next` or `deinit`.
 pub fn next(self: *Tokenizer) Allocator.Error!?Token {
     switch (self.returned) {
         .nothing => {},
