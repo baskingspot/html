@@ -298,6 +298,18 @@ test "a template in the body can patch the head in a document but not a fragment
     );
 }
 
+test "only a valid shadowrootmode takes precedence over for" {
+    try expectTree("div", "<?marker name='p'><template for=p shadowrootmode=OPEN>A</template>" ++
+        "<template for=p shadowrootmode=bad>B</template>",
+        \\| "B"
+        \\| <template>
+        \\|   for="p"
+        \\|   shadowrootmode="OPEN"
+        \\|   content
+        \\|     "A"
+    );
+}
+
 test "a patch finds the first marker in tree order, outside plain template contents" {
     try expectTree("div", "<template><?marker name='p'></template><i>A<?marker name='p'>B</i>" ++
         "<?marker name='p'><template for=p>X</template>",
@@ -344,6 +356,8 @@ test "a patch appends when a nested template removes its marker" {
 }
 
 test "a patch uses the target namespace until the template closes" {
+    // The p cannot break out of an SVG patch, so it leaves g open. A patch
+    // targeting desc parses HTML because desc is an integration point.
     try expectTree("div", "<svg><?marker name='s'><desc><?marker name='d'></desc></svg>" ++
         "<template for=s><![CDATA[<x>]]><g><p><clippath/></template><template for=d><b>ok</template>after",
         \\| <svg svg>
@@ -355,6 +369,7 @@ test "a patch uses the target namespace until the template closes" {
         \\|       "ok"
         \\| "after"
     );
+    // MathML text integration points cannot be patch targets.
     try expectTree("math mi", "<?marker name='x'><template for=x>no</template>",
         \\| <?marker name='x'?>
         \\| <template>
