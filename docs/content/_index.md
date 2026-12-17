@@ -84,7 +84,7 @@ var doc = try parser.finish();
 defer doc.deinit();
 ```
 
-Splitting the input never changes a token or a tree. The corpus tests check that by feeding every case one byte at a time.
+Splitting the input never changes the tree. The corpus tests check that by feeding every case one byte at a time. You can reuse the input buffer as soon as `feed` returns.
 
 ## Parse a fragment
 
@@ -116,7 +116,7 @@ while (try tokenizer.next()) |token| {
 }
 ```
 
-`next` returns null when the tokenizer needs more input and `eof` after the end of the input. A token's slices stay valid until the next call to `next`.
+`next` returns null when the tokenizer needs more input and `eof` after the end of the input. A token's slices stay valid until the next call to `next` or until you free the tokenizer. A feed boundary can split text across multiple `text` tokens. Read adjacent runs as one string.
 
 # The parser
 
@@ -131,7 +131,9 @@ Tree construction applies the standard's rules to the tokenizer's tokens and bui
 
 `Parser.Options.scripting` decides one thing: whether `noscript` holds raw text, as in a browser with scripting enabled, or markup. It defaults to `.enabled`.
 
-A parse owns its allocator from `init` to `deinit`. The `Document` you get back owns an arena, so `doc.deinit()` frees the tree and every string in it at once. Nodes and text slices must not outlive it.
+`Parser.finish` transfers the tree to the caller. You can free the parser immediately and keep using the `Document`. Keep the allocator alive until you have called `deinit` on both. `doc.deinit()` frees the tree and its strings, so nodes and text slices must not outlive it.
+
+If `feed`, `next`, or `finish` returns `error.OutOfMemory`, call `deinit` on the parser or tokenizer. To try again, start from the beginning with a new instance. The failed operation may have consumed input.
 
 # The document tree
 

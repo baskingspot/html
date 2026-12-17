@@ -4,6 +4,7 @@
 //! Like the tokenizer it does no I/O. Feed it bytes in any split with `feed`,
 //! then call `finish`, which runs the end of the input through the tree and
 //! hands back the document. Splitting the input never changes the tree.
+//! If `feed` or `finish` fails, call `deinit` instead of resuming the parse.
 //!
 //! The parser runs no scripts, so it implements the standard as if every
 //! script were inert. It leaves out what only a browser needs: custom
@@ -150,7 +151,8 @@ pub fn init(gpa: Allocator, options: Options) Allocator.Error!Parser {
 }
 
 /// A parser for a fragment in `context`, as the HTML fragment parsing
-/// algorithm defines it. The document's root is a fragment.
+/// algorithm defines it. Copies the context's name and attributes.
+/// The document's root is a fragment.
 pub fn initFragment(gpa: Allocator, context: Context, options: Options) Allocator.Error!Parser {
     var p = try initRoot(gpa, options, .fragment);
     errdefer p.deinit();
@@ -225,7 +227,8 @@ pub fn feed(self: *Parser, bytes: []const u8) Allocator.Error!void {
 }
 
 /// End the input and return the document, which the caller then owns and
-/// frees with `Document.deinit`. Call `deinit` on the parser as well.
+/// frees with `Document.deinit`. Call `deinit` on the parser as well, in
+/// either order. The allocator must outlive both.
 pub fn finish(self: *Parser) Allocator.Error!Document {
     assert(self.run == .parsing);
     self.tokenizer.finish();

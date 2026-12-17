@@ -4,7 +4,8 @@
 //! The tokenizer does no I/O. Feed it bytes as they arrive with `feed`, pull
 //! tokens with `next` until it returns null, which means "feed more", and call
 //! `finish` at the end of the input. A token's slices point into the
-//! tokenizer and stay valid until the next call to `next`.
+//! tokenizer and stay valid until the next call to `next` or `deinit`.
+//! After an allocation failure, call `deinit` instead of resuming.
 //!
 //! Input is decoded as UTF-8 the way the Encoding Standard decodes it: an
 //! invalid sequence becomes U+FFFD, and a byte order mark is an ordinary
