@@ -1824,6 +1824,7 @@ fn insertClone(self: *Parser, node: Node.Index) Allocator.Error!Node.Index {
 }
 
 fn insertChars(self: *Parser, data: []const u8) Allocator.Error!void {
+    if (data.len == 0) return;
     const place = self.appropriatePlace(.none);
     if (self.doc.node(place.parent).data == .document) return;
     const prev = if (place.before == .none)
