@@ -82,11 +82,9 @@ const Foster = enum { off, on };
 /// `<listing>`, and `<textarea>`.
 const Skip = enum { none, newline };
 const Run = enum { parsing, finished };
-const PendingText = enum { whitespace, mixed };
 const Scope = enum { default, list_item, button, table };
 
-/// The rules treat character tokens in three classes, so a text run goes
-/// through tree construction one run of a single class at a time.
+/// The three classes of character tokens tree construction distinguishes.
 const CharClass = enum { whitespace, null, other };
 
 const TagToken = struct {
@@ -141,7 +139,6 @@ run: Run,
 attributes: ArrayList(Attribute),
 /// The pending table character tokens.
 pending: ArrayList(u8),
-pending_text: PendingText,
 
 /// A parser for a whole document.
 pub fn init(gpa: Allocator, options: Options) Allocator.Error!Parser {
@@ -199,7 +196,6 @@ fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment })
         .run = .parsing,
         .attributes = .empty,
         .pending = .empty,
-        .pending_text = .whitespace,
     };
 }
 
@@ -282,24 +278,31 @@ fn process(self: *Parser, token: Tokenizer.Token) Allocator.Error!void {
     self.updateCdata();
 }
 
-/// The characters at the start of `text` that tree construction handles
-/// alike. "in body" and "text", and foreign content within them, treat
-/// whitespace and other characters the same but for the frameset-ok flag,
-/// and none of them switches the mode on a character. There a run reaches up
-/// to a NULL, and it is whitespace only when all of it is, so a page's text
-/// takes one dispatch instead of one per word.
+/// In the body, whitespace differs from other text only in the frameset-ok
+/// flag. The modes below can take a run up to the next NULL, even in foreign
+/// content. Other modes can change on the first non-whitespace character.
 fn nextChars(self: *const Parser, text: []const u8) Chars {
     const first = classOf(text[0]);
-    var class = first;
-    var n: usize = 1;
-    if (first != .null and (self.mode == .in_body or self.mode == .text)) {
-        while (n < text.len and text[n] != 0) : (n += 1) {
-            if (classOf(text[n]) == .other) class = .other;
-        }
-    } else {
-        while (n < text.len and classOf(text[n]) == first) n += 1;
+    const combine = switch (self.mode) {
+        .in_body, .text, .in_caption, .in_cell, .in_template => true,
+        .in_table, .in_table_body, .in_row, .in_table_text => true,
+        else => false,
+    };
+    if (first != .null and combine) {
+        const end = mem.findScalar(u8, text, 0) orelse text.len;
+        return nonNullChars(text[0..end]);
     }
-    return .{ .class = class, .data = text[0..n] };
+    var n: usize = 1;
+    while (n < text.len and classOf(text[n]) == first) n += 1;
+    return .{ .class = first, .data = text[0..n] };
+}
+
+fn nonNullChars(data: []const u8) Chars {
+    assert(mem.findScalar(u8, data, 0) == null);
+    for (data) |byte| {
+        if (classOf(byte) != .whitespace) return .{ .class = .other, .data = data };
+    }
+    return .{ .class = .whitespace, .data = data };
 }
 
 fn classOf(byte: u8) CharClass {
@@ -684,24 +687,20 @@ fn afterHead(self: *Parser, tok: *Token) Allocator.Error!Next {
 
 fn inBody(self: *Parser, tok: *Token) Allocator.Error!Next {
     switch (tok.*) {
-        .chars => |c| switch (c.class) {
-            .null => {},
-            .whitespace => {
-                try self.reconstruct();
-                try self.insertChars(c.data);
-            },
-            .other => {
-                try self.reconstruct();
-                try self.insertChars(c.data);
-                self.frameset_ok = .not_ok;
-            },
-        },
+        .chars => |c| try self.inBodyChars(c),
         .comment, .processing_instruction, .doctype => _ = try self.commonToken(tok),
         .eof => if (self.template_modes.items.len != 0) return self.step(.in_template, tok),
         .start_tag => return self.inBodyStartTag(tok),
         .end_tag => return self.inBodyEndTag(tok),
     }
     return .done;
+}
+
+fn inBodyChars(self: *Parser, c: Chars) Allocator.Error!void {
+    if (c.class == .null) return;
+    try self.reconstruct();
+    try self.insertChars(c.data);
+    if (c.class == .other) self.frameset_ok = .not_ok;
 }
 
 fn inBodyStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
@@ -1161,7 +1160,6 @@ fn inTable(self: *Parser, tok: *Token) Allocator.Error!Next {
     switch (tok.*) {
         .chars => if (self.isHtmlIn(self.current(), table_text_targets)) {
             self.pending.clearRetainingCapacity();
-            self.pending_text = .whitespace;
             self.original_mode = self.mode;
             self.mode = .in_table_text;
             return .reprocess;
@@ -1238,27 +1236,16 @@ fn inTableStartTag(self: *Parser, tok: *Token, t: *TagToken) Allocator.Error!?Ne
 fn inTableText(self: *Parser, tok: *Token) Allocator.Error!Next {
     if (tok.* == .chars) {
         const c = tok.chars;
-        if (c.class == .null) return .done;
-        if (c.class == .other) self.pending_text = .mixed;
-        try self.pending.appendSlice(self.gpa, c.data);
+        if (c.class != .null) try self.pending.appendSlice(self.gpa, c.data);
         return .done;
     }
-    switch (self.pending_text) {
-        .whitespace => try self.insertChars(self.pending.items),
-        .mixed => {
-            // The "anything else" rules of "in table", one class at a time.
-            self.foster = .on;
-            defer self.foster = .off;
-            var rest = self.pending.items;
-            while (rest.len != 0) {
-                const class = classOf(rest[0]);
-                var n: usize = 1;
-                while (n < rest.len and classOf(rest[n]) == class) n += 1;
-                var chars: Token = .{ .chars = .{ .class = class, .data = rest[0..n] } };
-                _ = try self.inBody(&chars);
-                rest = rest[n..];
-            }
-        },
+    const pending = nonNullChars(self.pending.items);
+    if (pending.class == .whitespace) {
+        try self.insertChars(pending.data);
+    } else {
+        self.foster = .on;
+        defer self.foster = .off;
+        try self.inBodyChars(pending);
     }
     self.mode = self.original_mode;
     return .reprocess;

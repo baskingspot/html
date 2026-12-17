@@ -35,7 +35,9 @@ A text node is an `ArrayList(u8)` in the arena, because adjacent text appends
 to it. A new node gets exactly its length; appends grow geometrically, and
 `ArrayList` tries the arena's in-place remap first. A plain slice regrown on
 each append would be quadratic when other arena allocations interleave, as
-foster-parented text does. Measurements: `results/text-capacity-20261030.md`.
+foster-parented text does. Processing table text in runs avoids growing most
+of those nodes in the first place. Measurements: `results/text-capacity-20261030.md`
+and `results/table-text-20261217.md`.
 
 ## Known costs
 
@@ -44,4 +46,4 @@ foster-parented text does. Measurements: `results/text-capacity-20261030.md`.
 - There is no leaky variant like toml's `parseFromSliceLeaky`. A caller's arena
   would still need a separate allocator for the node array, for the reason
   above.
-- Text nodes that grow keep their growth slack; see the results file.
+- Text nodes that grow keep their growth slack.

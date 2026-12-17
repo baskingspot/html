@@ -122,6 +122,19 @@ test "ignored NULLs in table text leave no empty text node" {
     try expectFragment("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }
 
+test "only mixed table text reconstructs formatting and moves before the table" {
+    const start = "<b><i></b><table>";
+    const tree = "| <b>\n|   <i>\n";
+    try expectFragment("div", start ++ " \x00\t</table>", tree ++ "| <table>\n|   \" \t\"");
+    try expectFragment("div", start ++ " \x00a b\t</table>", tree ++ "| <i>\n|   \" a b\t\"\n| <table>");
+
+    // After the cell closes, the template is the current node in table mode.
+    const template = "<template><td></td><b><i></b>";
+    const content = "| <template>\n|   content\n|     <td>\n|     <b>\n|       <i>\n";
+    try expectFragment("div", template ++ " </template>", content ++ "|     \" \"");
+    try expectFragment("div", template ++ " a</template>", content ++ "|     <i>\n|       \" a\"");
+}
+
 test "CDATA uses the current node after reconstructing formatting elements" {
     // The first character after </b> reopens the HTML i inside foreignObject.
     try expectFragment("svg foreignObject", "<b><i></b>x<![CDATA[y]]>",
