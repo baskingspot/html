@@ -1,5 +1,4 @@
-//! The guide's examples, compiled and run with the module's own test suite.
-//! A guide page cannot show code that does not build.
+//! Tests for the guide's parsing examples.
 
 const std = @import("std");
 const testing = std.testing;
@@ -84,6 +83,20 @@ test "take tokens" {
     }
     try testing.expectEqual(@as(u32, 1), tags);
     try testing.expectEqual(@as(u32, 1), text);
+}
+
+test "the caller sets the text state and the tokenizer remembers the start tag" {
+    var tokenizer: html.Tokenizer = .init(testing.allocator, .{});
+    defer tokenizer.deinit();
+    try tokenizer.feed("<TITLE><b></title><p>");
+    tokenizer.finish();
+
+    try testing.expectEqualStrings("title", (try tokenizer.next()).?.start_tag.name);
+    tokenizer.setState(.rcdata);
+    try testing.expectEqualStrings("<b>", (try tokenizer.next()).?.text);
+    try testing.expectEqualStrings("title", (try tokenizer.next()).?.end_tag.name);
+    try testing.expectEqualStrings("p", (try tokenizer.next()).?.start_tag.name);
+    try testing.expectEqual(.eof, try tokenizer.next());
 }
 
 test "scripting decides noscript" {

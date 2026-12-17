@@ -21,7 +21,7 @@ defer doc.deinit();
 ## What is in it
 
 - [The parser](https://baskingspot.dev/html/#the-parser): `parse` and `Parser` run tree construction and return a `Document`, with the elements the markup implies.
-- [The document tree](https://baskingspot.dev/html/#the-document-tree): `Document` is one array of nodes linked by index, with every string in one arena.
+- [The document tree](https://baskingspot.dev/html/#the-document-tree): `Document` is one array of nodes linked by index. It owns the strings the parser copies.
 - [The tokenizer](https://baskingspot.dev/html/#the-tokenizer): `Tokenizer` is the stage before tree construction, for callers who want tokens and parse errors.
 - [Conformance](https://baskingspot.dev/html/#conformance): the corpora that `just test` runs, and the cases that diverge from them.
 
@@ -52,7 +52,7 @@ html requires Zig 0.17.1 or later in the 0.17 series.
 
 - The [guide](https://baskingspot.dev/html/) covers the parser, the document tree, the tokenizer, and the corpora behind them.
 - The [API reference](https://baskingspot.dev/html/api/) documents every public symbol.
-- [`docs/examples/`](docs/examples/) is the test-verified code shown in the guide: `just test` compiles and runs it with the module's own tests.
+- [`docs/examples/`](docs/examples/) exercises the guide's parsing examples. `just test` compiles and runs them with the module's own tests.
 
 ## Work on it
 

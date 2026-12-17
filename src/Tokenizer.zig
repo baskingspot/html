@@ -412,6 +412,8 @@ pub fn setState(self: *Tokenizer, state: TextState) void {
 
 /// Set the tag name an end tag must have to close an RCDATA, RAWTEXT, or
 /// script data run, as if a start tag with this name had just been emitted.
+/// The tokenizer remembers emitted start tags automatically. To override
+/// the name, pass it with ASCII letters lowercased.
 pub fn setLastStartTag(self: *Tokenizer, name: []const u8) Allocator.Error!void {
     self.last_start_tag.clearRetainingCapacity();
     try self.last_start_tag.appendSlice(self.gpa, name);

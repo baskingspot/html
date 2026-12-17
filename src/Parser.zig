@@ -42,6 +42,7 @@ pub const Scripting = enum { enabled, disabled };
 /// The element whose contents a fragment is parsed as, as for `innerHTML`.
 pub const Context = struct {
     namespace: Namespace,
+    /// The exact local name, such as `tr` in HTML or `foreignObject` in SVG.
     name: []const u8,
     attributes: []const Attribute,
 

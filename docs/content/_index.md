@@ -11,7 +11,7 @@ std has no HTML parser, and the Zig ones that follow the standard are GPL or sto
 The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, including processing instructions. Twenty runs differ on parse errors, 16 only in the position of EOF. Tree construction builds the expected tree for 1,963 of the 1,967 web-platform-tests cases (3,898 runs across both scripting modes). The other four need DOM behavior beyond parsing.
 
 - [The parser](#the-parser): `parse` and `Parser` run tree construction and return a `Document`, with the elements the markup implies.
-- [The document tree](#the-document-tree): `Document` is one array of nodes linked by index, with every string in one arena.
+- [The document tree](#the-document-tree): `Document` is one array of nodes linked by index. It owns the strings the parser copies.
 - [The tokenizer](#the-tokenizer): `Tokenizer` is the stage before tree construction, for callers who want tokens and parse errors.
 - [Conformance](#conformance): the corpora that `just test` runs, and the cases that diverge from them.
 - [Limits](#limits): what a reader might expect and does not get, from encoding sniffing to a depth limit.
@@ -97,7 +97,7 @@ var fragment = try html.parseFragment(gpa, "<td>cell", .init(.html, "tr"), .{});
 defer fragment.deinit();
 ```
 
-The context element sets the insertion mode and the namespace. The fragment's nodes are the children of `.root`.
+The context element sets the insertion mode and the namespace. Pass its exact local name: `tr` for an HTML table row, `foreignObject` for the SVG element. The parser does not change the case of a context name. The fragment's nodes are the children of `.root`.
 
 ## Take tokens
 
@@ -118,7 +118,7 @@ while (try tokenizer.next()) |token| {
 }
 ```
 
-`next` returns null when the tokenizer needs more input and `eof` after the end of the input. A token's slices stay valid until the next call to `next` or until you free the tokenizer. A feed boundary can split text across multiple `text` tokens. Read adjacent runs as one string.
+`next` returns null when the tokenizer needs more input. Break on `eof`: every later call returns `eof` again. A token's slices stay valid until the next call to `next` or until you free the tokenizer. A feed boundary can split text across multiple `text` tokens. Read adjacent runs as one string.
 
 # The parser
 
@@ -139,7 +139,7 @@ If `feed`, `next`, or `finish` returns `error.OutOfMemory`, call `deinit` on the
 
 # The document tree
 
-A `Document` is one array of nodes. A node refers to its parent, children, and siblings by `Node.Index`, and every string the parser kept lives in the document's arena. There are no pointers to fix up when the array grows.
+A `Document` is one array of nodes. A node refers to its parent, children, and siblings by `Node.Index`. The parser stores strings in the document's arena, except for known tag names, which are static.
 
 - `.root` is the document, or the fragment for `parseFragment`.
 - `.none` is the null index.
@@ -148,7 +148,11 @@ A `Document` is one array of nodes. A node refers to its parent, children, and s
 
 An `Element` carries its namespace, its local name, its `Tag` (the parser's enum of the tags it treats specially, or `.other`), and its attributes. An attribute carries its namespace, its local name, and its value, so `xlink:href` is name `href` in the XLink namespace. `element.attribute("class")` looks up an HTML attribute by name.
 
-A text node holds an `ArrayList(u8)`. The parser appends text to the preceding text node when it can. Removing template markers can leave separate text nodes next to each other. `insertBefore` and `append` are the building blocks tree construction uses; a document is built by the parser, not edited by hand.
+A text node holds an `ArrayList(u8)`. The parser appends text to the preceding text node when it can. Removing template markers can leave separate text nodes next to each other.
+
+Keep indices across `doc.create` calls. Growing the array can invalidate pointers from `node`, `nodeMut`, and `element`. `create` stores slices without copying their contents. Use `doc.dupe` to copy a string into the document and `doc.arena.allocator()` for other storage such as attribute arrays.
+
+To move a subtree, call `remove` before `append` or `insertBefore`. The new parent must be outside the subtree. Pass a child of the new parent as `before`, or `.none` to append. Removing a node leaves its index valid until `doc.deinit()`.
 
 # The tokenizer
 
@@ -160,9 +164,9 @@ A text node holds an `ArrayList(u8)`. The parser appends text to the preceding t
 
 `Token` is the standard's union: `doctype`, `start_tag`, `end_tag`, `comment`, `processing_instruction`, `text`, and `eof`. Character tokens arrive in runs as `text`.
 
-Set `.errors = .collect` to record parse errors in `tokenizer.errors`. A `ParseError` carries the standard's code, the line, and the column, both counted from one. Columns count UTF-16 code units, as browsers and html5lib-tests do, so a code point above U+FFFF takes two. The caller reads and clears the list between calls to `next`.
+Set `.errors = .collect` to record parse errors in `tokenizer.errors`. A `ParseError` carries the standard's code, the line, and the column, both counted from one. Columns count UTF-16 code units, as browsers and html5lib-tests do, so a code point above U+FFFF takes two. You can read and clear the list after any call to `next`. An error can arrive before the token it concerns, even when `next` returns null.
 
-Callers that build a tree need to put the tokenizer into the text states by hand. `setState` switches it to `.rcdata`, `.rawtext`, `.script_data`, or `.plaintext`, and `setLastStartTag` sets the name the matching end tag must have. The parser does both after a start tag such as `<title>` or `<script>`.
+`Parser` chooses the tokenizer's state from the tree. When using `Tokenizer` alone, you supply that context. For example, after an HTML `<title>` start tag, call `tokenizer.setState(.rcdata)` before calling `next` again. Otherwise `<b>` inside the title becomes a tag instead of text. The tokenizer remembers the last start tag automatically. Use `setLastStartTag` only to seed or override that name, in ASCII lowercase.
 
 # Conformance
 

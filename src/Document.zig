@@ -321,8 +321,9 @@ pub const Children = struct {
     }
 };
 
-/// A new node with no parent. Its strings must already belong to the
-/// document; `dupe` copies one in.
+/// A new node with no parent. Slices in `data` must outlive the tree;
+/// `dupe` copies a string into the document. This call can move the node
+/// array. Keep indices, not pointers into it, across calls to `create`.
 pub fn create(doc: *Document, data: Node.Data) Allocator.Error!Node.Index {
     assert(doc.nodes.items.len < @backingInt(Node.Index.none));
     const index: Node.Index = @fromBackingInt(@intCast(doc.nodes.items.len));
@@ -336,7 +337,8 @@ pub fn dupe(doc: *Document, bytes: []const u8) Allocator.Error![]const u8 {
 }
 
 /// Insert `child`, which has no parent, into `parent` before `before`, or at
-/// the end when `before` is `.none`.
+/// the end when `before` is `.none`. Otherwise `before` must be a child of
+/// `parent`. The new parent must be outside the subtree rooted at `child`.
 pub fn insertBefore(doc: *Document, parent: Node.Index, child: Node.Index, before: Node.Index) void {
     assert(doc.node(child).parent == .none);
     const prev = if (before == .none) doc.node(parent).last_child else doc.node(before).prev_sibling;
