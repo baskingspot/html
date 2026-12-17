@@ -71,7 +71,7 @@ That prints `html`, `head`, `body`, `p`, `Hello, `, `b`, and `world`: the parser
 
 `parse` and `parseFragment` read the input directly. The returned document owns its strings, so you can reuse or free the input as soon as the call returns.
 
-`parse` fails only when the allocator fails. Malformed markup is not an error; the standard says how to recover, and the parser recovers the same way.
+`parse` can return `error.OutOfMemory` or, with an [input limit](#limits), `error.InputTooLarge`. Malformed markup is not an error; the standard says how to recover, and the parser recovers the same way.
 
 ## Stream the input
 
@@ -181,6 +181,20 @@ For an unfinished processing instruction such as `<?a a`, the tokenizer reports 
 Full runs check the file lists, run counts, and identities of skipped and divergent cases. Each entry in `known_divergences` in `test/tokenizer.zig` or `test/tree.zig` specifies the exact result the parser should produce instead. The test fails if that result changes, even if it now matches the corpus.
 
 # Limits
+
+`parse`, `parseFragment`, `Parser.init`, `Parser.initFragment`, and `Tokenizer.init` accept `max_input_bytes`. The default (`null`) allows any input size. Zero allows only empty input. The limit counts raw bytes before UTF-8 decoding or newline conversion and excludes the fragment context.
+
+Whole parses return `error.InputTooLarge` before allocating. When streaming, `feed` counts all bytes accepted so far, even those already consumed. If the next chunk would exceed the limit, `feed` returns `error.InputTooLarge` without accepting any of it. You can retry with a smaller chunk or finish the accepted prefix.
+
+Input size does not predict tree size. To cap allocations separately, pass a bounded allocator to the parser or tokenizer. For example, given a writable byte slice `storage`:
+
+```zig
+var buffer: std.heap.FixedBufferAllocator = .init(storage);
+var doc = try html.parse(buffer.allocator(), bytes, .{ .max_input_bytes = 1024 * 1024 });
+defer doc.deinit();
+```
+
+Keep `buffer` and `storage` alive until you free the document. Exhausting the buffer returns `error.OutOfMemory`, as does exhausting the node indices in `Document.create`. Neither budget limits execution time. Repeated scans of attributes or open elements can take quadratic time. For deeply nested trees, use an explicit stack instead of the recursive walk above.
 
 What a reader might expect and does not get:
 

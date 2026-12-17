@@ -18,6 +18,8 @@ var doc = try html.parse(gpa, "<p class=intro>Hello, <b>world</b>", .{});
 defer doc.deinit();
 ```
 
+For untrusted input, pass `.{ .max_input_bytes = 1024 * 1024 }` to cap a document, fragment, or tokenizer stream at 1 MiB. The default is unlimited. `error.InputTooLarge` rejects the whole input or the chunk that would exceed the total. Use a bounded allocator such as `std.heap.FixedBufferAllocator` to cap allocations separately. Neither limit controls nesting depth or prevents quadratic scans.
+
 ## What is in it
 
 - [The parser](https://baskingspot.dev/html/#the-parser): `parse` and `Parser` run tree construction and return a `Document`, with the elements the markup implies.
@@ -66,7 +68,7 @@ Direnv loads the dev shell from `.envrc`, which provides the toolchain and the s
 
 Corpus failures print a replay command, for example `zig build test-tree -Dcase=tests1.dat:2` or `zig build test-tokenizer -Dcase=test1.test:1`. The number counts cases from 1 within the pinned file, before expanding initial states or scripting modes. Replay keeps both whole and bytewise feeds.
 
-`just test` replays the streaming seeds. `just fuzz` mutates them with Zig's fuzzer and checks that feeding one byte at a time preserves tokens, parse errors and trees. Use `just fuzz 100K` for a longer run.
+`just test` replays the streaming seeds. `just fuzz` mutates both input and call order, checking tokens, errors and trees against a whole parse. Each seed in `test/stream.zig` puts the schedule before `|` and the markup after it. To replay a failure, add the printed seed to that list and run `zig build test-stream`. Shorten either side independently. Use `just fuzz 100K` for a longer run.
 
 Use `just fuzz` when checking the exit status. Zig 0.17.1 can report a failing input and still exit successfully. The recipe checks the report and returns an error in that case.
 

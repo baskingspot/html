@@ -133,7 +133,11 @@ pub const Options = struct {
     /// Whether to record parse errors in `errors`. They never stop the
     /// tokenizer; the standard says how to recover from each one.
     errors: ErrorMode = .ignore,
+    /// Maximum total bytes across all feeds, before decoding. Null means unlimited.
+    max_input_bytes: ?usize = null,
 };
+
+pub const FeedError = Allocator.Error || error{InputTooLarge};
 
 pub const ErrorMode = enum { ignore, collect };
 
@@ -288,7 +292,8 @@ const Case = enum { sensitive, insensitive };
 const Lookahead = enum { yes, no };
 
 gpa: Allocator,
-options: Options,
+error_mode: ErrorMode,
+remaining_input_bytes: ?usize,
 /// `feed` copies bytes into `input`. A one-shot parse instead borrows the
 /// caller's slice as `source` for the duration of the call.
 input: ArrayList(u8),
@@ -330,7 +335,8 @@ errors: ArrayList(ParseError),
 pub fn init(gpa: Allocator, options: Options) Tokenizer {
     return .{
         .gpa = gpa,
-        .options = options,
+        .error_mode = options.errors,
+        .remaining_input_bytes = options.max_input_bytes,
         .input = .empty,
         .source = &.{},
         .pos = 0,
@@ -378,8 +384,13 @@ pub fn deinit(self: *Tokenizer) void {
 }
 
 /// Append bytes to the input. They are copied, so the caller may reuse them.
-pub fn feed(self: *Tokenizer, bytes: []const u8) Allocator.Error!void {
+/// `error.InputTooLarge` rejects the entire chunk without changing the tokenizer.
+pub fn feed(self: *Tokenizer, bytes: []const u8) FeedError!void {
     assert(self.input_end == .open);
+    if (self.remaining_input_bytes) |*remaining| {
+        if (bytes.len > remaining.*) return error.InputTooLarge;
+        remaining.* -= bytes.len;
+    }
     defer self.source = self.input.items;
     const consumed = self.pos;
     if (consumed != 0) {
@@ -430,7 +441,7 @@ pub fn next(self: *Tokenizer) Allocator.Error!?Token {
     }
     self.returned = .nothing;
     while (self.ready == null) {
-        if (self.options.errors == .collect) {
+        if (self.error_mode == .collect) {
             try self.errors.ensureUnusedCapacity(self.gpa, max_errors_per_step);
         }
         if (try self.step() != .more) break;
@@ -613,7 +624,7 @@ fn lookahead(self: *const Tokenizer, pattern: []const u8, case: Case) ?Lookahead
 
 fn fail(self: *Tokenizer, code: ErrorCode) void {
     @branchHint(.cold);
-    if (self.options.errors == .ignore) return;
+    if (self.error_mode == .ignore) return;
     // `next` reserved room for a step's worth of errors before the step.
     self.errors.appendAssumeCapacity(.{ .code = code, .line = self.line, .column = self.column });
 }
@@ -2199,6 +2210,31 @@ fn windows1252(code: u32) u32 {
         0x9F => 0x0178,
         else => code,
     };
+}
+
+test "a single feed checks the byte limit before copying input" {
+    var buffer: std.heap.FixedBufferAllocator = .init(&.{});
+    var t: Tokenizer = .init(buffer.allocator(), .{ .max_input_bytes = 1 });
+    defer t.deinit();
+    try testing.expectError(error.InputTooLarge, t.feed("ab"));
+    try testing.expectError(error.OutOfMemory, t.feed("a"));
+}
+
+test "the byte limit counts consumed and pending bytes and rejects a chunk intact" {
+    var t: Tokenizer = .init(testing.allocator, .{ .max_input_bytes = 3, .errors = .collect });
+    defer t.deinit();
+    try t.feed("a");
+    try testing.expectEqualStrings("a", (try t.next()).?.text);
+    try t.feed("\xc3");
+    try testing.expectEqual(null, try t.next());
+    try testing.expectError(error.InputTooLarge, t.feed("xy"));
+    try t.feed("\xa9");
+    try t.feed("");
+    try testing.expectError(error.InputTooLarge, t.feed("!"));
+    t.finish();
+    try testing.expectEqualStrings("é", (try t.next()).?.text);
+    try testing.expectEqual(.eof, try t.next());
+    try testing.expectEqual(0, t.errors.items.len);
 }
 
 test "a token split across feeds waits for the rest" {

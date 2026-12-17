@@ -4,7 +4,7 @@
 //! Like the tokenizer it does no I/O. Feed it bytes in any split with `feed`,
 //! then call `finish`, which runs the end of the input through the tree and
 //! hands back the document. Splitting the input never changes the tree.
-//! If `feed` or `finish` fails, call `deinit` instead of resuming the parse.
+//! After `error.OutOfMemory`, call `deinit` instead of resuming the parse.
 //!
 //! The parser runs no scripts, so it implements the standard as if every
 //! script were inert. It leaves out what only a browser needs: custom
@@ -35,6 +35,8 @@ pub const Options = struct {
     /// Whether to parse as if scripting were enabled, as it is in browsers.
     /// It decides one thing: whether `noscript` holds raw text or markup.
     scripting: Scripting = .enabled,
+    /// Maximum total input bytes, excluding fragment context. Null means unlimited.
+    max_input_bytes: ?usize = null,
 };
 
 pub const Scripting = enum { enabled, disabled };
@@ -123,7 +125,7 @@ const Patch = struct { target: Node.Index, markers: Markers.Pair, namespace: Nam
 const marker: Node.Index = .none;
 
 gpa: Allocator,
-options: Options,
+scripting: Scripting,
 tokenizer: Tokenizer,
 doc: Document,
 mode: Mode,
@@ -189,8 +191,8 @@ pub fn initFragment(gpa: Allocator, context: Context, options: Options) Allocato
 fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment }) Allocator.Error!Parser {
     return .{
         .gpa = gpa,
-        .options = options,
-        .tokenizer = .init(gpa, .{}),
+        .scripting = options.scripting,
+        .tokenizer = .init(gpa, .{ .max_input_bytes = options.max_input_bytes }),
         .doc = try .init(gpa, switch (root) {
             .document => .document,
             .fragment => .fragment,
@@ -230,7 +232,8 @@ pub fn deinit(self: *Parser) void {
 }
 
 /// Parse more of the input. The bytes are copied, so the caller may reuse them.
-pub fn feed(self: *Parser, bytes: []const u8) Allocator.Error!void {
+/// `error.InputTooLarge` rejects the entire chunk without changing the parser.
+pub fn feed(self: *Parser, bytes: []const u8) Tokenizer.FeedError!void {
     assert(self.run == .parsing);
     try self.tokenizer.feed(bytes);
     while (try self.tokenizer.next()) |token| try self.process(token);
@@ -254,7 +257,8 @@ pub fn finish(self: *Parser) Allocator.Error!Document {
 }
 
 /// Parse a whole document. The input is borrowed only for this call.
-pub fn parse(gpa: Allocator, bytes: []const u8, options: Options) Allocator.Error!Document {
+pub fn parse(gpa: Allocator, bytes: []const u8, options: Options) Tokenizer.FeedError!Document {
+    if (options.max_input_bytes) |limit| if (bytes.len > limit) return error.InputTooLarge;
     var p: Parser = try .init(gpa, options);
     defer p.deinit();
     p.tokenizer.source = bytes;
@@ -268,7 +272,8 @@ pub fn parseFragment(
     bytes: []const u8,
     context: Context,
     options: Options,
-) Allocator.Error!Document {
+) Tokenizer.FeedError!Document {
+    if (options.max_input_bytes) |limit| if (bytes.len > limit) return error.InputTooLarge;
     var p: Parser = try .initFragment(gpa, context, options);
     defer p.deinit();
     p.tokenizer.source = bytes;
@@ -550,7 +555,7 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
                 return .done;
             },
             .title => return self.rawText(t, .rcdata),
-            .noscript => if (self.options.scripting == .enabled) return self.rawText(t, .rawtext) else {
+            .noscript => if (self.scripting == .enabled) return self.rawText(t, .rawtext) else {
                 _ = try self.insertHtml(t);
                 self.mode = .in_head_noscript;
                 return .done;
@@ -834,7 +839,7 @@ fn inBodyLaterStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             return self.rawText(t, .rawtext);
         },
         .noembed => return self.rawText(t, .rawtext),
-        .noscript => if (self.options.scripting == .enabled) return self.rawText(t, .rawtext) else {
+        .noscript => if (self.scripting == .enabled) return self.rawText(t, .rawtext) else {
             try self.reconstruct();
             _ = try self.insertHtml(t);
         },
@@ -2281,6 +2286,37 @@ const html401_public_prefixes = [_][]const u8{
     "-//w3c//dtd html 4.01 frameset//",
     "-//w3c//dtd html 4.01 transitional//",
 };
+
+test "whole documents and fragments check the byte limit before allocation" {
+    const context: Context = .init(.html, "textarea");
+    const options: Options = .{ .max_input_bytes = 0 };
+    var buffer: std.heap.FixedBufferAllocator = .init(&.{});
+    try testing.expectError(error.InputTooLarge, parse(buffer.allocator(), "x", options));
+    try testing.expectError(error.InputTooLarge, parseFragment(buffer.allocator(), "x", context, options));
+    try testing.expectError(error.OutOfMemory, parse(buffer.allocator(), "", options));
+    var doc = try parse(testing.allocator, "", options);
+    defer doc.deinit();
+    var fragment = try parseFragment(testing.allocator, "", context, options);
+    defer fragment.deinit();
+}
+
+test "streaming documents and fragments count raw bytes across feeds" {
+    const options: Options = .{ .max_input_bytes = 7 };
+    for ([_]bool{ false, true }) |fragment| {
+        var p: Parser = if (fragment)
+            try .initFragment(testing.allocator, .init(.html, "div"), options)
+        else
+            try .init(testing.allocator, options);
+        defer p.deinit();
+        try p.feed("<!--\r\n");
+        try testing.expectError(error.InputTooLarge, p.feed("ab"));
+        try p.feed("x");
+        try testing.expectError(error.InputTooLarge, p.feed("y"));
+        var doc = try p.finish();
+        defer doc.deinit();
+        try testing.expectEqualStrings("\nx", doc.node(doc.node(.root).first_child).data.comment);
+    }
+}
 
 test "stray html and body tags append only missing attributes in order" {
     var doc = blk: {

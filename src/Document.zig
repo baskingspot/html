@@ -324,11 +324,22 @@ pub const Children = struct {
 /// A new node with no parent. Slices in `data` must outlive the tree;
 /// `dupe` copies a string into the document. This call can move the node
 /// array. Keep indices, not pointers into it, across calls to `create`.
+/// Returns `error.OutOfMemory` if the array runs out of representable indices.
 pub fn create(doc: *Document, data: Node.Data) Allocator.Error!Node.Index {
-    assert(doc.nodes.items.len < @backingInt(Node.Index.none));
-    const index: Node.Index = @fromBackingInt(@intCast(doc.nodes.items.len));
+    const index = try nextIndex(doc.nodes.items.len);
     try doc.nodes.append(doc.gpa, .init(data));
     return index;
+}
+
+fn nextIndex(len: usize) Allocator.Error!Node.Index {
+    if (len >= @backingInt(Node.Index.none)) return error.OutOfMemory;
+    return @fromBackingInt(@intCast(len));
+}
+
+test "the last node index leaves none reserved" {
+    const limit = @backingInt(Node.Index.none);
+    try testing.expectEqual(limit - 1, @backingInt(try nextIndex(limit - 1)));
+    try testing.expectError(error.OutOfMemory, nextIndex(limit));
 }
 
 /// Copy `bytes` into the document's arena.
