@@ -34,22 +34,27 @@ const files = [_][]const u8{
     "unicodeCharsProblematic.test",
 };
 
-/// Cases whose expected parse errors contradict the current standard or the
-/// rest of the corpus. Their tokens must still match. Their errors are
-/// expected to differ, and an entry whose errors start matching fails the
-/// test, so the list cannot outlive the problem.
-const known_divergences = [_]struct { file: []const u8, description: []const u8, reason: []const u8 }{
+/// Where the corpus contradicts the standard or itself, check the exact
+/// errors we expect instead. The tokens must still match the corpus.
+const known_divergences = [_]struct {
+    file: []const u8,
+    description: []const u8,
+    reason: []const u8,
+    errors: []const []const u8 = &.{invalid_target},
+}{
     .{ .file = "domjs.test", .description = "CR in bogus comment state", .reason = unexpected_question_mark },
     .{ .file = "domjs.test", .description = "CRLF in bogus comment state", .reason = unexpected_question_mark },
     .{ .file = "domjs.test", .description = "CRLFLF in bogus comment state", .reason = unexpected_question_mark },
     .{
         .file = "test3.test",
         .description = "<?\\u000B",
+        .errors = &.{ "control-character-in-input-stream 1:3", invalid_target },
         .reason = "puts the tokenizer error before the input stream error at the same position, " ++
             "where `<\\u000B`, `</\\u000B`, and `<!\\u000B` in the same file put it after",
     },
 };
 
+const invalid_target = "invalid-first-character-of-processing-instruction-target 1:3";
 const unexpected_question_mark = "expects unexpected-question-mark-instead-of-tag-name, " ++
     "a code the standard dropped when `<?` began opening a processing instruction";
 
@@ -62,6 +67,7 @@ const Stats = struct {
     error_failures: u32 = 0,
     stream_failures: u32 = 0,
     known: u32 = 0,
+    seen: [known_divergences.len]bool = @splat(false),
     stale: u32 = 0,
     reports: u32 = 0,
 };
@@ -85,6 +91,11 @@ test "the html5lib-tests tokenizer corpus" {
         for (root.object.get("tests").?.array.items) |case| {
             try runCase(a, file, case.object, &stats);
         }
+    }
+    for (known_divergences, stats.seen) |known, seen| {
+        if (seen) continue;
+        stats.stale += 1;
+        std.debug.print("{s}: missing divergence: {s}\n", .{ known.file, known.description });
     }
     std.debug.print(
         "html5lib tokenizer: {d} runs, {d} skipped, {d} token failures, {d} error failures, " ++
@@ -114,27 +125,35 @@ fn runCase(a: Allocator, file: []const u8, case: json.ObjectMap, stats: *Stats) 
     for (states) |state_name| {
         const state = textState(state_name.string);
         const name = state_name.string;
+        errdefer std.debug.print("{s}: {s} [{s}]\n", .{ file, description, name });
         stats.runs += 1;
         const whole = try tokenize(a, input, state, last_start_tag, .whole);
         const bytewise = try tokenize(a, input, state, last_start_tag, .bytewise);
-        const errors_match = sameLines(whole.errors, expected.errors);
         if (!sameLines(whole.tokens, expected.tokens)) {
             stats.token_failures += 1;
             report(stats, file, description, name, "tokens", expected.tokens, whole.tokens);
-        } else if (isKnownDivergence(file, description)) {
-            if (errors_match) {
+        }
+        const errors = for (known_divergences, 0..) |known, i| {
+            if (!mem.eql(u8, known.file, file) or !mem.eql(u8, known.description, description)) continue;
+            stats.seen[i] = true;
+            if (sameLines(whole.errors, expected.errors)) {
                 stats.stale += 1;
                 report(stats, file, description, name, "stale divergence", expected.errors, whole.errors);
-            } else {
-                stats.known += 1;
+                break expected.errors;
             }
-        } else if (!errors_match) {
+            stats.known += 1;
+            break known.errors;
+        } else expected.errors;
+        if (!sameLines(whole.errors, errors)) {
             stats.error_failures += 1;
-            report(stats, file, description, name, "errors", expected.errors, whole.errors);
+            report(stats, file, description, name, "errors", errors, whole.errors);
         }
-        if (!sameLines(whole.tokens, bytewise.tokens) or !sameLines(whole.errors, bytewise.errors)) {
+        if (!sameLines(whole.tokens, bytewise.tokens)) {
             stats.stream_failures += 1;
-            report(stats, file, description, name, "bytewise", whole.tokens, bytewise.tokens);
+            report(stats, file, description, name, "bytewise tokens", whole.tokens, bytewise.tokens);
+        } else if (!sameLines(whole.errors, bytewise.errors)) {
+            stats.stream_failures += 1;
+            report(stats, file, description, name, "bytewise errors", whole.errors, bytewise.errors);
         }
     }
 }
@@ -154,17 +173,14 @@ fn tokenize(
     var tokens: std.ArrayList([]const u8) = .empty;
     var text: std.ArrayList(u8) = .empty;
     switch (feed) {
-        .whole => {
-            try tokenizer.feed(input);
-            tokenizer.finish();
-        },
+        .whole => try tokenizer.feed(input),
         .bytewise => for (0..input.len) |i| {
             try tokenizer.feed(input[i..][0..1]);
-            try drain(a, &tokenizer, &tokens, &text);
+            try testing.expectEqual(.need_input, try drain(a, &tokenizer, &tokens, &text));
         },
     }
     tokenizer.finish();
-    try drain(a, &tokenizer, &tokens, &text);
+    try testing.expectEqual(.eof, try drain(a, &tokenizer, &tokens, &text));
 
     var errors: std.ArrayList([]const u8) = .empty;
     for (tokenizer.errors.items) |err| {
@@ -182,20 +198,17 @@ fn drain(
     tokenizer: *Tokenizer,
     tokens: *std.ArrayList([]const u8),
     text: *std.ArrayList(u8),
-) !void {
+) !enum { need_input, eof } {
     while (try tokenizer.next()) |token| {
-        switch (token) {
-            .text => |data| {
-                try text.appendSlice(a, data);
-                continue;
-            },
-            .eof => {},
-            else => {},
+        if (token == .text) {
+            try text.appendSlice(a, token.text);
+            continue;
         }
         try flushText(a, tokens, text);
-        if (token == .eof) return;
+        if (token == .eof) return .eof;
         try tokens.append(a, try canonicalToken(a, token));
     }
+    return .need_input;
 }
 
 fn flushText(a: Allocator, tokens: *std.ArrayList([]const u8), text: *std.ArrayList(u8)) !void {
@@ -320,13 +333,6 @@ fn textState(name: []const u8) Tokenizer.TextState {
     };
     for (names) |entry| if (mem.eql(u8, entry[0], name)) return entry[1];
     std.debug.panic("unknown initial state {s}", .{name});
-}
-
-fn isKnownDivergence(file: []const u8, description: []const u8) bool {
-    for (known_divergences) |entry| {
-        if (mem.eql(u8, entry.file, file) and mem.eql(u8, entry.description, description)) return true;
-    }
-    return false;
 }
 
 fn sameLines(x: []const []const u8, y: []const []const u8) bool {

@@ -62,6 +62,7 @@ const Stats = struct {
     tree_failures: u32 = 0,
     stream_failures: u32 = 0,
     known: u32 = 0,
+    seen: [known_divergences.len]bool = @splat(false),
     stale: u32 = 0,
     reports: u32 = 0,
 };
@@ -85,6 +86,11 @@ test "the web-platform-tests tree construction corpus" {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
         var cases: Cases = .{ .rest = bytes };
         while (cases.next()) |case| try runCase(a, file, case, &stats);
+    }
+    for (known_divergences, stats.seen) |known, seen| {
+        if (seen) continue;
+        stats.stale += 1;
+        std.debug.print("{s}: missing divergence: {s}\n", .{ known.file, known.data });
     }
     std.debug.print(
         "wpt tree construction: {d} runs, {d} tree failures, {d} streaming differences, " ++
@@ -138,7 +144,8 @@ fn expectFragment(context: []const u8, data: []const u8, expected: []const u8) !
     defer arena.deinit();
     const case: Case = .{ .data = data, .fragment = context, .scripting = null, .expected = expected };
     for ([_]Feed{ .whole, .bytewise }) |feed| {
-        try testing.expectEqualStrings(expected, try build(arena.allocator(), case, .enabled, feed));
+        const actual = try build(arena.allocator(), case, .enabled, feed);
+        try testing.expectEqualStrings(expected, actual.tree);
     }
 }
 
@@ -206,34 +213,35 @@ fn parseCase(chunk: []const u8) Case {
 fn runCase(a: Allocator, file: []const u8, case: Case, stats: *Stats) !void {
     const both = [_]Parser.Scripting{ .enabled, .disabled };
     const modes: []const Parser.Scripting = if (case.scripting) |s| &.{s} else &both;
+    const diverges = for (known_divergences, 0..) |known, i| {
+        if (case.fragment == null and mem.eql(u8, known.file, file) and mem.eql(u8, known.data, case.data)) {
+            stats.seen[i] = true;
+            break true;
+        }
+    } else false;
     for (modes) |scripting| {
         stats.runs += 1;
+        errdefer std.debug.print("{s}: scripting {t}\n#data\n{s}\n", .{ file, scripting, case.data });
         const whole = try build(a, case, scripting, .whole);
         const bytewise = try build(a, case, scripting, .bytewise);
-        const matches = mem.eql(u8, whole, case.expected);
-        if (isKnownDivergence(file, case.data)) {
+        const matches = mem.eql(u8, whole.tree, case.expected);
+        if (diverges) {
             if (matches) {
                 stats.stale += 1;
-                report(stats, file, case, scripting, "stale divergence", whole);
+                report(stats, file, case, scripting, "stale divergence", whole.tree);
             } else {
                 stats.known += 1;
             }
         } else if (!matches) {
             stats.tree_failures += 1;
-            report(stats, file, case, scripting, "tree", whole);
+            report(stats, file, case, scripting, "tree", whole.tree);
         }
-        if (!mem.eql(u8, whole, bytewise)) {
+        if (!mem.eql(u8, whole.tree, bytewise.tree)) {
             stats.stream_failures += 1;
-            report(stats, file, case, scripting, "bytewise", bytewise);
+            report(stats, file, case, scripting, "bytewise", bytewise.tree);
         }
+        try testing.expectEqual(whole.mode, bytewise.mode);
     }
-}
-
-fn isKnownDivergence(file: []const u8, data: []const u8) bool {
-    for (known_divergences) |known| {
-        if (mem.eql(u8, known.file, file) and mem.eql(u8, known.data, data)) return true;
-    }
-    return false;
 }
 
 fn report(
@@ -252,8 +260,10 @@ fn report(
     );
 }
 
+const Output = struct { tree: []const u8, mode: Document.Mode };
+
 /// Parse the case and dump the tree the way the corpus writes it.
-fn build(a: Allocator, case: Case, scripting: Parser.Scripting, feed: Feed) ![]const u8 {
+fn build(a: Allocator, case: Case, scripting: Parser.Scripting, feed: Feed) !Output {
     const options: Parser.Options = .{ .scripting = scripting };
     var parser: Parser = if (case.fragment) |context|
         try .initFragment(testing.allocator, parseContext(context), options)
@@ -266,10 +276,12 @@ fn build(a: Allocator, case: Case, scripting: Parser.Scripting, feed: Feed) ![]c
     }
     var doc = try parser.finish();
     defer doc.deinit();
+    const root = std.meta.activeTag(doc.node(.root).data);
+    try testing.expect(if (case.fragment != null) root == .fragment else root == .document);
 
     var out: ArrayList(u8) = .empty;
     try dump(a, &doc, .root, 0, &out);
-    return mem.trimEnd(u8, out.items, "\n");
+    return .{ .tree = mem.trimEnd(u8, out.items, "\n"), .mode = doc.mode };
 }
 
 fn parseContext(context: []const u8) Parser.Context {
@@ -279,10 +291,15 @@ fn parseContext(context: []const u8) Parser.Context {
 }
 
 fn dump(a: Allocator, doc: *const Document, parent: Node.Index, depth: u32, out: *ArrayList(u8)) !void {
+    var prev: Node.Index = .none;
     var it = doc.children(parent);
     while (it.next()) |child| {
+        const node = doc.node(child);
+        try testing.expectEqual(parent, node.parent);
+        try testing.expectEqual(prev, node.prev_sibling);
+        prev = child;
         try line(a, out, depth);
-        switch (doc.node(child).data) {
+        switch (node.data) {
             .document, .fragment => unreachable,
             .doctype => |d| {
                 try out.print(a, "<!DOCTYPE {s}", .{d.name});
@@ -295,6 +312,8 @@ fn dump(a: Allocator, doc: *const Document, parent: Node.Index, depth: u32, out:
                 try out.print(a, "<{s}{s}>\n", .{ namespacePrefix(e.namespace), e.name });
                 try dumpAttributes(a, e, depth + 1, out);
                 if (e.template_contents != .none) {
+                    try testing.expect(doc.node(e.template_contents).data == .fragment);
+                    try testing.expectEqual(Node.Index.none, node.first_child);
                     try line(a, out, depth + 1);
                     try out.appendSlice(a, "content\n");
                     try dump(a, doc, e.template_contents, depth + 2, out);
@@ -306,6 +325,7 @@ fn dump(a: Allocator, doc: *const Document, parent: Node.Index, depth: u32, out:
             .processing_instruction => |pi| try out.print(a, "<?{s} {s}?>\n", .{ pi.target, pi.data }),
         }
     }
+    try testing.expectEqual(prev, doc.node(parent).last_child);
 }
 
 fn line(a: Allocator, out: *ArrayList(u8), depth: u32) !void {
