@@ -21,6 +21,7 @@ const html = @import("html");
 const Tokenizer = html.Tokenizer;
 
 const suite = @import("corpus.zig");
+const Tokens = @import("Tokens.zig");
 
 const corpus = "test/html5lib-tests/tokenizer";
 const max_file_size = 16 * 1024 * 1024;
@@ -85,14 +86,11 @@ const surrogates = [_]struct { description: []const u8, input: []const u8 }{
     .{ .description = "Invalid Unicode character U+D800 with valid following character", .input = "\\uD800a" },
 };
 
-const Feed = enum { whole, bytewise };
-
 const Stats = struct {
     runs: u32 = 0,
     skipped: u32 = 0,
     token_failures: u32 = 0,
     error_failures: u32 = 0,
-    stream_failures: u32 = 0,
     known: u32 = 0,
     seen: [known_divergences.len]u32 = @splat(0),
     seen_surrogates: [surrogates.len]bool = @splat(false),
@@ -126,11 +124,8 @@ test "the html5lib-tests tokenizer corpus" {
     }
     std.debug.print(
         "html5lib tokenizer: {d} runs, {d} skipped, {d} token failures, {d} error failures, " ++
-            "{d} streaming differences, {d} known divergences, {d} stale divergences\n",
-        .{
-            stats.runs,            stats.skipped, stats.token_failures, stats.error_failures,
-            stats.stream_failures, stats.known,   stats.stale,
-        },
+            "{d} known divergences, {d} stale divergences\n",
+        .{ stats.runs, stats.skipped, stats.token_failures, stats.error_failures, stats.known, stats.stale },
     );
     if (!selection.replay) {
         for (known_divergences, stats.seen) |known, seen| {
@@ -146,8 +141,7 @@ test "the html5lib-tests tokenizer corpus" {
         };
     }
     try selection.check(stats.runs, 7045);
-    const failures = stats.token_failures + stats.error_failures + stats.stream_failures + stats.stale;
-    if (failures != 0) return error.CorpusMismatch;
+    if (stats.token_failures + stats.error_failures + stats.stale != 0) return error.CorpusMismatch;
 }
 
 fn runCase(a: Allocator, file: []const u8, ordinal: usize, case: json.ObjectMap, stats: *Stats) !void {
@@ -187,8 +181,7 @@ fn runCase(a: Allocator, file: []const u8, ordinal: usize, case: json.ObjectMap,
         };
         errdefer _ = context.report(stats, "case failed");
         stats.runs += 1;
-        const whole = try tokenize(a, input, state, last_start_tag, .whole);
-        const bytewise = try tokenize(a, input, state, last_start_tag, .bytewise);
+        const whole = try tokenize(a, input, state, last_start_tag);
         if (context.diff(stats, "tokens", expected.tokens, whole.tokens)) {
             stats.token_failures += 1;
         }
@@ -204,9 +197,6 @@ fn runCase(a: Allocator, file: []const u8, ordinal: usize, case: json.ObjectMap,
         } else if (context.diff(stats, "errors", expected.errors, whole.errors)) {
             stats.error_failures += 1;
         }
-        const tokens_differ = context.diff(stats, "bytewise tokens", whole.tokens, bytewise.tokens);
-        const errors_differ = context.diff(stats, "bytewise errors", whole.errors, bytewise.errors);
-        if (tokens_differ or errors_differ) stats.stream_failures += 1;
     }
 }
 
@@ -215,52 +205,30 @@ fn tokenize(
     input: []const u8,
     state: Tokenizer.TextState,
     last_start_tag: ?[]const u8,
-    feed: Feed,
 ) !Output {
-    var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
-    defer tokenizer.deinit();
-    tokenizer.setState(state);
-    if (last_start_tag) |name| try tokenizer.setLastStartTag(name);
+    var pair: Tokens = try .init(input, state, last_start_tag);
+    defer pair.deinit();
 
     var tokens: std.ArrayList([]const u8) = .empty;
     var text: std.ArrayList(u8) = .empty;
-    switch (feed) {
-        .whole => try tokenizer.feed(input),
-        .bytewise => for (0..input.len) |i| {
-            try tokenizer.feed(input[i..][0..1]);
-            try testing.expectEqual(.need_input, try drain(a, &tokenizer, &tokens, &text));
-        },
+    while (true) {
+        const token = try pair.next();
+        if (token == .text) {
+            try text.appendSlice(a, token.text);
+            continue;
+        }
+        try flushText(a, &tokens, &text);
+        if (token == .eof) break;
+        try tokens.append(a, try canonicalToken(a, token));
     }
-    tokenizer.finish();
-    try testing.expectEqual(.eof, try drain(a, &tokenizer, &tokens, &text));
 
     var errors: std.ArrayList([]const u8) = .empty;
-    for (tokenizer.errors.items) |err| {
+    for (pair.whole.errors.items) |err| {
         const code = try a.dupe(u8, @tagName(err.code));
         mem.replaceScalar(u8, code, '_', '-');
         try errors.append(a, try a.print("{s} {d}:{d}", .{ code, err.line, err.column }));
     }
     return .{ .tokens = tokens.items, .errors = errors.items };
-}
-
-/// Pull tokens until the tokenizer wants input or reaches the end, writing
-/// each in canonical form. Text runs are coalesced, as the corpus expects.
-fn drain(
-    a: Allocator,
-    tokenizer: *Tokenizer,
-    tokens: *std.ArrayList([]const u8),
-    text: *std.ArrayList(u8),
-) !enum { need_input, eof } {
-    while (try tokenizer.next()) |token| {
-        if (token == .text) {
-            try text.appendSlice(a, token.text);
-            continue;
-        }
-        try flushText(a, tokens, text);
-        if (token == .eof) return .eof;
-        try tokens.append(a, try canonicalToken(a, token));
-    }
-    return .need_input;
 }
 
 fn flushText(a: Allocator, tokens: *std.ArrayList([]const u8), text: *std.ArrayList(u8)) !void {

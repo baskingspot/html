@@ -1,57 +1,24 @@
 //! Replay under `just test`, or mutate with `just fuzz`.
 //! Each seed holds the bytes the tokenizer or parser receives.
 
-const std = @import("std");
-const testing = std.testing;
-
 const html = @import("html");
 const testingx = @import("testingx");
 
 const parseBoth = @import("documents.zig").parseBoth;
+const Tokens = @import("Tokens.zig");
 
 test "splitting the input preserves tokens and parse errors" {
     try testingx.fuzzBytes({}, 1024, checkTokens, .{ .corpus = &.{
         "<!\u{fdd0}>\r\n\xf0\x9f\x8c",
         "<!DOCTYPE html PUBLIC '' 'a'><?pi data?><!--->",
-        "<x Z=1 z=2 b='&notit; &amp;&notin;' c='&#x80;'>\x00</x />",
+        "<x Z=1 z=2 b='&notit; &amp;&notin;' c='&#x80;'>\x00</x Z=1 b=2 />",
     } });
 }
 
 fn checkTokens(_: void, input: []const u8) !void {
-    var whole: html.Tokenizer = .init(testing.allocator, .{ .errors = .collect });
-    defer whole.deinit();
-    try whole.feed(input);
-    whole.finish();
-
-    var split: html.Tokenizer = .init(testing.allocator, .{ .errors = .collect });
-    defer split.deinit();
-    var text: []const u8 = "";
-    for (0..input.len + 1) |i| {
-        if (i == input.len) split.finish() else try split.feed(input[i..][0..1]);
-        while (try split.next()) |token| {
-            // Adjacent text tokens can divide a run at different places.
-            if (token == .text) {
-                try testing.expect(token.text.len != 0);
-                for (token.text) |byte| {
-                    if (text.len == 0) {
-                        const expected = (try whole.next()).?;
-                        try testing.expect(expected == .text);
-                        text = expected.text;
-                    }
-                    try testing.expectEqual(text[0], byte);
-                    text = text[1..];
-                }
-                continue;
-            }
-            try testing.expectEqual(0, text.len);
-            try testing.expectEqualDeep((try whole.next()).?, token);
-            if (token == .eof) {
-                try testing.expectEqual(input.len, i);
-                return testing.expectEqualDeep(whole.errors.items, split.errors.items);
-            }
-        }
-    }
-    return error.MissingEof;
+    var pair: Tokens = try .init(input, .data, null);
+    defer pair.deinit();
+    while (try pair.next() != .eof) {}
 }
 
 test "splitting the input preserves documents and fragments" {
