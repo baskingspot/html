@@ -7,6 +7,7 @@
 //! None of them do I/O.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 /// A parsed document or fragment.
@@ -24,4 +25,73 @@ pub const Token = Tokenizer.Token;
 
 test {
     testing.refAllDecls(@This());
+}
+
+test "allocation failures unwind the parser, fragment and tokenizer" {
+    try testing.checkAllAllocationFailures(testing.allocator, parseDocument, .{});
+    try testing.checkAllAllocationFailures(testing.allocator, finishFragment, .{});
+    try testing.checkAllAllocationFailures(testing.allocator, collectErrors, .{});
+}
+
+fn parseDocument(gpa: Allocator) !void {
+    var doc = try parse(gpa, "<!doctype html><?pi data?><body lang=en><body class=x>" ++
+        "<x-card title='a&amp;b'><b><i><p>one</b>two</i>" ++
+        "<template><table>foster<tr><td>cell</table></template>", .{});
+    defer doc.deinit();
+}
+
+fn finishFragment(gpa: Allocator) !void {
+    var parser: Parser = try .initFragment(gpa, .init(.html, "template"), .{});
+    defer parser.deinit();
+    // The comment isn't allocated in the document until finish sees EOF.
+    try parser.feed("<!--unfinished");
+    var doc = try parser.finish();
+    defer doc.deinit();
+    try testing.expectEqualStrings("unfinished", doc.node(doc.node(.root).first_child).data.comment);
+}
+
+fn collectErrors(gpa: Allocator) !void {
+    var tokenizer: Tokenizer = .init(gpa, .{ .errors = .collect });
+    defer tokenizer.deinit();
+    try tokenizer.feed("<p a=1 a=2>&unknown;");
+    tokenizer.finish();
+    while ((try tokenizer.next()).? != .eof) {}
+    try testing.expectEqual(2, tokenizer.errors.items.len);
+}
+
+test "a fragment owns its context and outlives the parser and input" {
+    var doc = blk: {
+        var encoding = "text/html".*;
+        var context: Parser.Context = .init(.mathml, "annotation-xml");
+        context.attributes = &.{.init("encoding", &encoding)};
+        var parser: Parser = try .initFragment(testing.allocator, context, .{});
+        defer parser.deinit();
+        @memset(&encoding, 0);
+
+        var input = "<x-note a=one>caf\xc3".*;
+        try parser.feed(&input);
+        @memset(&input, 0);
+        try parser.feed("\xa9");
+        break :blk try parser.finish();
+    };
+    defer doc.deinit();
+    const child = doc.node(.root).first_child;
+    const el = doc.element(child).?;
+    try testing.expectEqual(Document.Namespace.html, el.namespace);
+    try testing.expectEqualStrings("x-note", el.name);
+    try testing.expectEqualStrings("one", el.attribute("a").?);
+    try testing.expectEqualStrings("café", doc.node(doc.node(child).first_child).data.text.items);
+}
+
+test "feeding more bytes preserves the last token's slices" {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{});
+    defer tokenizer.deinit();
+    var input = "<x-note title='a&amp;b'>".*;
+    try tokenizer.feed(&input);
+    @memset(&input, 0);
+    const tag = (try tokenizer.next()).?.start_tag;
+    try tokenizer.feed("<another title='different'>");
+    try testing.expectEqualStrings("x-note", tag.name);
+    try testing.expectEqualStrings("title", tag.attributes[0].name);
+    try testing.expectEqualStrings("a&b", tag.attributes[0].value);
 }
