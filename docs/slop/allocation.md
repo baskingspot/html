@@ -31,6 +31,9 @@ tree:
   is cleared with `clearRetainingCapacity` per token, so allocation stops once
   they are warm. A token's slices borrow them until the next `next`.
   `feed` copies the caller's bytes and slides the unconsumed tail to the front.
+  `parse` and `parseFragment` instead give `finish` a read-only view of the
+  caller's bytes. They leave the tokenizer's input buffer empty. See
+  `results/one-shot-input-20261217.md`.
 
 ## Attributes
 

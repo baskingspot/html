@@ -252,15 +252,16 @@ pub fn finish(self: *Parser) Allocator.Error!Document {
     return self.doc;
 }
 
-/// Parse a whole document.
+/// Parse a whole document. The input is borrowed only for this call.
 pub fn parse(gpa: Allocator, bytes: []const u8, options: Options) Allocator.Error!Document {
     var p: Parser = try .init(gpa, options);
     defer p.deinit();
-    try p.feed(bytes);
+    p.tokenizer.source = bytes;
     return p.finish();
 }
 
 /// Parse a fragment in `context`. The document's root is the fragment.
+/// The input and context are borrowed only for this call.
 pub fn parseFragment(
     gpa: Allocator,
     bytes: []const u8,
@@ -269,7 +270,7 @@ pub fn parseFragment(
 ) Allocator.Error!Document {
     var p: Parser = try .initFragment(gpa, context, options);
     defer p.deinit();
-    try p.feed(bytes);
+    p.tokenizer.source = bytes;
     return p.finish();
 }
 

@@ -289,8 +289,10 @@ const Lookahead = enum { yes, no };
 
 gpa: Allocator,
 options: Options,
-/// Fed bytes not yet consumed start at `pos`.
+/// `feed` copies bytes into `input`. A one-shot parse instead borrows the
+/// caller's slice as `source` for the duration of the call.
 input: ArrayList(u8),
+source: []const u8,
 pos: usize,
 /// Bytes before this offset have had their input stream checks.
 checked: usize,
@@ -330,6 +332,7 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .gpa = gpa,
         .options = options,
         .input = .empty,
+        .source = &.{},
         .pos = 0,
         .checked = 0,
         .input_end = .open,
@@ -377,6 +380,7 @@ pub fn deinit(self: *Tokenizer) void {
 /// Append bytes to the input. They are copied, so the caller may reuse them.
 pub fn feed(self: *Tokenizer, bytes: []const u8) Allocator.Error!void {
     assert(self.input_end == .open);
+    defer self.source = self.input.items;
     const consumed = self.pos;
     if (consumed != 0) {
         const rest = self.input.items[consumed..];
@@ -479,7 +483,7 @@ fn tagValue(self: *const Tokenizer) Tag {
 /// is needed to know it. The first look at a character runs the input stream
 /// checks of §13.2.3.5.
 fn peek(self: *Tokenizer) ?Char {
-    const bytes = self.input.items[self.pos..];
+    const bytes = self.source[self.pos..];
     if (bytes.len == 0) {
         return if (self.input_end == .open) null else .{ .cp = eof, .len = 0 };
     }
@@ -538,7 +542,7 @@ fn runTable(comptime stops: []const u8) [0x80]bool {
 /// a run is the same as stepping through it, only faster.
 fn takeRun(self: *Tokenizer, comptime stops: []const u8) []const u8 {
     const table = comptime runTable(stops);
-    const bytes = self.input.items[self.pos..];
+    const bytes = self.source[self.pos..];
     var i: usize = 0;
     var line = self.line;
     var column = self.column;
@@ -593,7 +597,7 @@ fn advanceAscii(self: *Tokenizer, n: u32) void {
 /// Whether the input continues with `pattern`, an ASCII string with no CR or
 /// LF, or null when more input is needed to tell.
 fn lookahead(self: *const Tokenizer, pattern: []const u8, case: Case) ?Lookahead {
-    const bytes = self.input.items[self.pos..];
+    const bytes = self.source[self.pos..];
     const n = @min(bytes.len, pattern.len);
     const same = switch (case) {
         .sensitive => mem.eql(u8, bytes[0..n], pattern[0..n]),
@@ -1926,7 +1930,7 @@ fn characterReference(self: *Tokenizer) Allocator.Error!Progress {
 }
 
 fn namedCharacterReference(self: *Tokenizer) Allocator.Error!Progress {
-    const bytes = self.input.items[self.pos..];
+    const bytes = self.source[self.pos..];
     const match = matchEntity(bytes, self.input_end) orelse return .need_input;
     const entity = match.entity orelse {
         try self.flushCharacterReference();

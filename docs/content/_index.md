@@ -69,6 +69,8 @@ fn walk(doc: *const html.Document, parent: html.Node.Index, depth: u32) void {
 
 That prints `html`, `head`, `body`, `p`, `Hello, `, `b`, and `world`: the parser adds the elements the markup implies, as browsers do.
 
+`parse` and `parseFragment` read the input directly. The returned document owns its strings, so you can reuse or free the input as soon as the call returns.
+
 `parse` fails only when the allocator fails. Malformed markup is not an error; the standard says how to recover, and the parser recovers the same way.
 
 ## Stream the input

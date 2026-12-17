@@ -9,11 +9,16 @@ const Parser = html.Parser;
 /// without escaping it. Return the one-shot parse for the caller to inspect.
 pub fn parseBoth(input: []const u8, context: ?Parser.Context, options: Parser.Options) !Document {
     const gpa = testing.allocator;
+    const bytes = try gpa.dupe(u8, input);
+    defer gpa.free(bytes);
     var whole = if (context) |c|
-        try html.parseFragment(gpa, input, c, options)
+        try html.parseFragment(gpa, bytes, c, options)
     else
-        try html.parse(gpa, input, options);
+        try html.parse(gpa, bytes, options);
     errdefer whole.deinit();
+    // No string in the document may borrow the caller's input.
+    @memset(bytes, 0xff);
+
     var parser: Parser = if (context) |c| try .initFragment(gpa, c, options) else try .init(gpa, options);
     defer parser.deinit();
     for (0..input.len) |i| try parser.feed(input[i..][0..1]);
