@@ -1,4 +1,4 @@
-//! Compare whole and bytewise tokens before the corpus sorts start tag
+//! Compare whole and streamed tokens before the corpus sorts start tag
 //! attributes and drops everything but the name of an end tag.
 
 const std = @import("std");
@@ -13,6 +13,29 @@ whole: Tokenizer,
 split: Tokenizer,
 remaining: ?[]const u8,
 text: []const u8 = "",
+schedule: ?Schedule = null,
+drain: usize = std.math.maxInt(usize),
+collected: std.ArrayList(Tokenizer.ParseError) = .empty,
+
+/// Each byte feeds 0..63 bytes, then reads zero, one, two or all available
+/// tokens. Consume the instruction even for an empty feed. At the end feed
+/// the remainder and finish without waiting for `next` to return null.
+pub const Schedule = struct {
+    steps: []const u8,
+
+    pub fn feed(s: *Schedule, stream: anytype, rest: *[]const u8) !?usize {
+        if (s.steps.len == 0) {
+            try stream.feed(rest.*);
+            return null;
+        }
+        const step = s.steps[0];
+        s.steps = s.steps[1..];
+        const n = @min(step & 63, rest.len);
+        try stream.feed(rest.*[0..n]);
+        rest.* = rest.*[n..];
+        return if (step >> 6 == 3) std.math.maxInt(usize) else step >> 6;
+    }
+};
 
 pub fn init(input: []const u8, state: Tokenizer.TextState, last_start_tag: ?[]const u8) !Tokens {
     var pair: Tokens = .{
@@ -33,6 +56,7 @@ pub fn init(input: []const u8, state: Tokenizer.TextState, last_start_tag: ?[]co
 pub fn deinit(pair: *Tokens) void {
     pair.whole.deinit();
     pair.split.deinit();
+    pair.collected.deinit(testing.allocator);
     pair.* = undefined;
 }
 
@@ -43,7 +67,7 @@ pub fn next(pair: *Tokens) !html.Token {
         try testing.expect(token.text.len != 0);
         for (token.text) |byte| {
             if (pair.text.len == 0) {
-                const actual = try pair.bytewise();
+                const actual = try pair.streamed();
                 try testing.expect(actual == .text and actual.text.len != 0);
                 pair.text = actual.text;
             }
@@ -52,25 +76,43 @@ pub fn next(pair: *Tokens) !html.Token {
         }
     } else {
         try testing.expectEqual(0, pair.text.len);
-        try testing.expectEqualDeep(token, try pair.bytewise());
+        try testing.expectEqualDeep(token, try pair.streamed());
         if (token == .eof) {
             try testing.expect(pair.remaining == null);
-            try testing.expectEqualDeep(pair.whole.errors.items, pair.split.errors.items);
+            if (pair.schedule != null) {
+                try testing.expectEqualDeep(token, try pair.streamed());
+                try testing.expectEqualDeep(pair.whole.errors.items, pair.collected.items);
+            } else try testing.expectEqualDeep(pair.whole.errors.items, pair.split.errors.items);
         }
     }
     return token;
 }
 
-fn bytewise(pair: *Tokens) !html.Token {
+fn streamed(pair: *Tokens) !html.Token {
     while (true) {
-        if (try pair.split.next()) |token| return token;
-        const rest = pair.remaining orelse return error.MissingEof;
-        if (rest.len == 0) {
-            pair.split.finish();
-            pair.remaining = null;
-        } else {
+        if (pair.drain != 0) {
+            const token = try pair.split.next();
+            if (pair.schedule != null) {
+                pair.drain -= 1;
+                try pair.collected.appendSlice(testing.allocator, pair.split.errors.items);
+                pair.split.errors.clearRetainingCapacity();
+            }
+            if (token) |t| return t;
+        }
+        var rest = pair.remaining orelse return error.MissingEof;
+        if (pair.schedule) |*s| {
+            if (try s.feed(&pair.split, &rest)) |count| {
+                pair.drain = count;
+                pair.remaining = rest;
+                continue;
+            }
+        } else if (rest.len != 0) {
             try pair.split.feed(rest[0..1]);
             pair.remaining = rest[1..];
+            continue;
         }
+        pair.split.finish();
+        pair.remaining = null;
+        pair.drain = std.math.maxInt(usize);
     }
 }

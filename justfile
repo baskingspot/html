@@ -99,6 +99,11 @@ bench-corpus:
 bench *ARGS: bench-corpus
     zig build bench -- {{ ARGS }}
 
+[doc("Measure whole versus bytewise verification in Debug cases/sec")]
+[group("bench")]
+bench-verify:
+    zig build bench-verify
+
 [doc("Compare with Go's x/net/html and Rust's scraper (html5ever) on this machine: interleaved rounds on one core, then benchstat. The numbers are not claims")]
 [group("bench")]
 bench-compare ROUNDS="10": bench-corpus
@@ -117,7 +122,8 @@ bench-compare ROUNDS="10": bench-corpus
     cp bench/rust/target/release/parse-rust zig-out/bin/
     arms=(zig go rust)
     # Compare every document in the same format, regardless of just bench settings.
-    unset TESTINGX_BENCH_FILTER TESTINGX_BENCH_JSONL TESTINGX_BENCH_CYCLES
+    unset TESTINGX_BENCH_JSONL TESTINGX_BENCH_CYCLES
+    export TESTINGX_BENCH_FILTER='^Parse'
     # Only Go's depth limit on nested-divs can stand in for node counts.
     for arm in "${arms[@]}"; do zig-out/bin/parse-$arm check > "$out/check-$arm.txt"; done
     depth='nested-divs error="html: open stack of elements exceeds 512 nodes"'

@@ -6,7 +6,7 @@ These are local numbers, for iterating. They are not claims: a number that gets 
 
 ## Arms
 
-Each arm is one program with the same contract. Run from the repository root, it reads every `.html` file in `bench/corpus-gen/`. With no arguments it prints one row per document in the Go benchmark format: `BenchmarkParse/<document>`, the iterations, ns/op, and MB/s. With `check` it prints each document's node counts and one parse's allocations.
+Each arm reads every `.html` file in `bench/corpus-gen/` from the repository root. The comparison uses one row per document in the Go benchmark format: `BenchmarkParse/<document>`, the iterations, ns/op, and MB/s. With `check` each arm prints each document's node counts and one parse's allocations.
 
 | Arm    | Program                                  | Library                                                                                      | What a row times                                                                                                                    |
 | ------ | ---------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -45,4 +45,12 @@ x/net/html refuses documents nested deeper than 512 elements. The check accepts 
 
 `just bench` runs the Zig arm alone. Include the parent benchmark in testingx's filter: `just bench --count=10 --filter=Parse/wikipedia`. Only this recipe honors `TESTINGX_BENCH_*` settings. The comparison needs all the rows in Go benchmark format.
 
+Three more Zig rows time the same pages, including setup and cleanup. `Stream` feeds 4 KiB chunks to `Parser`, `Fragment` parses in an HTML `div` context, and `TokenizerErrors` feeds the whole page to a standalone tokenizer and collects errors through EOF without tree construction. `just bench-compare` selects only `Parse`.
+
 For Zig allocation counts, run `just bench check`. The driver rejects `--benchmem` and `-m` because testingx counts only allocations through `b.allocator`. Timed parses use `std.heap.smp_allocator` directly so each iteration frees its tree.
+
+## Verification throughput
+
+`just bench-verify` runs separately from the parse benchmarks. It uses Debug and the test allocator, needs no corpus download, and reports cases/sec for three fixed inputs in `test/verify.zig`: a streaming document, a fragment in a `table` context, and malformed markup that triggers tokenizer errors.
+
+Each row warms up once, then times 500 complete cases. One case sets up both parses, feeds the same input whole and byte by byte, compares the trees or the tokens and collected errors through EOF, and frees both results. A mismatch fails the run. Repeat the command on the same machine and compare each row with itself across revisions.

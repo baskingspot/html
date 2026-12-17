@@ -32,6 +32,7 @@ pub fn build(b: *std.Build) !void {
     const examples = b.step("test-examples", "Run the examples tests");
     const stream = b.step("test-stream", "Replay the streaming seeds");
     const fuzz = b.step("fuzz", "Fuzz the streaming tokenizer and parser with --fuzz=N");
+    const verify = b.step("bench-verify", "Measure whole versus bytewise verification in cases/sec");
     const bench = b.step("bench", "Run the parse benchmarks (ReleaseFast); the numbers are not claims");
     const bench_install = b.step("bench-install", "Install the parse benchmark driver (zig-out/bin/parse-zig)");
 
@@ -96,6 +97,16 @@ pub fn build(b: *std.Build) !void {
     stream.dependOn(&b.addRunArtifact(replay).step);
     const mutation = b.addTest(.{ .root_module = stream_mod, .use_llvm = true });
     fuzz.dependOn(&b.addRunArtifact(mutation).step);
+
+    // Run with the same testing allocator as the streaming seeds.
+    const verification = b.createModule(.{
+        .root_source_file = b.path("test/verify.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "html", .module = mod }},
+    });
+    const verify_tests = b.addTest(.{ .root_module = verification, .test_runner = runner });
+    verify.dependOn(&b.addRunArtifact(verify_tests).step);
 
     // The Zig arm of the parse benchmarks (bench/README.md). It is always
     // ReleaseFast, and it reads `bench/corpus-gen` from the build root.

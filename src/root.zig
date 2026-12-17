@@ -44,11 +44,18 @@ fn parseDocument(gpa: Allocator) !void {
 fn finishFragment(gpa: Allocator) !void {
     var parser: Parser = try .initFragment(gpa, .init(.html, "template"), .{});
     defer parser.deinit();
+    try parser.feed("<p title='&am");
+    try parser.feed("");
+    try parser.feed("p;'>caf\xc3");
     // The comment isn't allocated in the document until finish sees EOF.
-    try parser.feed("<!--unfinished");
+    try parser.feed("\xa9</p><!--unfinished");
     var doc = try parser.finish();
     defer doc.deinit();
-    try testing.expectEqualStrings("unfinished", doc.node(doc.node(.root).first_child).data.comment);
+    var children = doc.children(.root);
+    const p = children.next().?;
+    try testing.expectEqualStrings("&", doc.element(p).?.attribute("title").?);
+    try testing.expectEqualStrings("café", doc.node(doc.node(p).first_child).data.text.items);
+    try testing.expectEqualStrings("unfinished", doc.node(children.next().?).data.comment);
 }
 
 fn collectErrors(gpa: Allocator) !void {
@@ -82,6 +89,15 @@ test "a fragment owns its context and outlives the parser and input" {
     try testing.expectEqualStrings("x-note", el.name);
     try testing.expectEqualStrings("one", el.attribute("a").?);
     try testing.expectEqualStrings("café", doc.node(doc.node(child).first_child).data.text.items);
+}
+
+test "attribute lookup skips XLink attributes with the same local name" {
+    const input = "<a xlink:href='foreign' href='local'/><a xlink:href='only'/>";
+    var doc = try parseFragment(testing.allocator, input, .init(.svg, "svg"), .{});
+    defer doc.deinit();
+    var children = doc.children(.root);
+    try testing.expectEqualStrings("local", doc.element(children.next().?).?.attribute("href").?);
+    try testing.expectEqual(null, doc.element(children.next().?).?.attribute("href"));
 }
 
 test "feeding more bytes preserves the last token's slices" {

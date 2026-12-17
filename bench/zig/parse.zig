@@ -3,7 +3,7 @@
 //!
 //! Usage, from the repository root:
 //!
-//!     parse-zig [testingx flags]   benchmark rows in the Go benchmark format
+//!     parse-zig [testingx flags]   parse, stream, fragment and tokenizer rows
 //!     parse-zig check              node counts per document, and one parse's allocations
 //!
 //! A row parses with `std.heap.smp_allocator` and frees the tree inside the
@@ -41,14 +41,21 @@ pub fn main(init: std.process.Init) !u8 {
 pub fn benchmarkMain(b: *testingx.B) !void {
     if (b.benchmem) std.process.fatal("parse-zig: use `just bench check` to count smp_allocator allocations", .{});
     docs = try load(b.io, gpa);
-    try b.add("Parse", benchmarkParse);
+    try b.add("Parse", pages(parseCurrent));
+    try b.add("Stream", pages(stream));
+    try b.add("Fragment", pages(fragment));
+    try b.add("TokenizerErrors", pages(tokenizerErrors));
 }
 
-fn benchmarkParse(b: *testingx.B) !void {
-    for (docs) |doc| {
-        current = doc.data;
-        _ = try b.run(doc.name, parseCurrent);
-    }
+fn pages(comptime run: fn (*testingx.B) anyerror!void) fn (*testingx.B) anyerror!void {
+    return struct {
+        fn each(b: *testingx.B) !void {
+            for (docs) |doc| {
+                current = doc.data;
+                _ = try b.run(doc.name, run);
+            }
+        }
+    }.each;
 }
 
 fn parseCurrent(b: *testingx.B) !void {
@@ -57,6 +64,43 @@ fn parseCurrent(b: *testingx.B) !void {
         var doc = try html.parse(gpa, data, .{});
         b.keepAlive(&doc);
         doc.deinit();
+    }
+    b.setBytes(@intCast(data.len));
+}
+
+fn stream(b: *testingx.B) !void {
+    const data = current;
+    while (try b.loop()) {
+        var parser = try html.Parser.init(gpa, .{});
+        defer parser.deinit();
+        var chunks = mem.window(u8, data, 4096, 4096);
+        while (chunks.next()) |chunk| try parser.feed(chunk);
+        var doc = try parser.finish();
+        b.keepAlive(&doc);
+        doc.deinit();
+    }
+    b.setBytes(@intCast(data.len));
+}
+
+fn fragment(b: *testingx.B) !void {
+    const data = current;
+    while (try b.loop()) {
+        var doc = try html.parseFragment(gpa, data, .init(.html, "div"), .{});
+        b.keepAlive(&doc);
+        doc.deinit();
+    }
+    b.setBytes(@intCast(data.len));
+}
+
+fn tokenizerErrors(b: *testingx.B) !void {
+    const data = current;
+    while (try b.loop()) {
+        var tokenizer = html.Tokenizer.init(gpa, .{ .errors = .collect });
+        defer tokenizer.deinit();
+        try tokenizer.feed(data);
+        tokenizer.finish();
+        while ((try tokenizer.next()).? != .eof) {}
+        b.keepAlive(tokenizer.errors.items);
     }
     b.setBytes(@intCast(data.len));
 }

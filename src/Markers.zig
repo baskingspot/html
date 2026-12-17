@@ -220,3 +220,86 @@ test "marker names use XML pseudo-attributes and references" {
         try testing.expect(!try matches(gpa, bad, "x"));
     }
 }
+
+test "lazy marker lookup agrees with current tree order and sibling ranges" {
+    const Model = struct {
+        const x = "name='x'";
+        const y = "name='y'";
+
+        fn pi(doc: *Document, target: []const u8, data: []const u8) !Index {
+            return doc.create(.{ .processing_instruction = .{ .target = target, .data = data } });
+        }
+
+        // Consume each nested range from the same sibling iterator.
+        fn close(doc: *const Document, it: *Document.Children) Index {
+            while (it.next()) |id| {
+                const data = doc.node(id).data;
+                if (data != .processing_instruction) continue;
+                const target = data.processing_instruction.target;
+                if (mem.eql(u8, target, "end")) return id;
+                if (mem.eql(u8, target, "start")) _ = close(doc, it);
+            }
+            return .none;
+        }
+
+        fn walk(doc: *const Document, scope: Index, attr: []const u8) ?Pair {
+            var it = doc.children(scope);
+            while (it.next()) |id| {
+                const data = doc.node(id).data;
+                if (data != .processing_instruction) {
+                    if (walk(doc, id, attr)) |pair| return pair;
+                    continue;
+                }
+                const instruction = data.processing_instruction;
+                if (!mem.eql(u8, instruction.data, attr)) continue;
+                if (mem.eql(u8, instruction.target, "marker")) return .{ .start = id, .end = id };
+                if (mem.eql(u8, instruction.target, "start")) return .{ .start = id, .end = close(doc, &it) };
+            }
+            return null;
+        }
+
+        fn check(doc: *const Document, markers: *Markers, scopes: []const Index) !void {
+            for (scopes) |scope| {
+                try testing.expectEqual(walk(doc, scope, x), try markers.find(doc, scope, "x"));
+                try testing.expectEqual(walk(doc, scope, y), try markers.find(doc, scope, "y"));
+            }
+        }
+    };
+
+    var doc: Document = try .init(testing.allocator, .fragment);
+    defer doc.deinit();
+    var markers: Markers = .init(testing.allocator);
+    defer markers.deinit(testing.allocator);
+    const a = try doc.create(.{ .element = .init(.html, "div", .div, &.{}) });
+    const b = try doc.create(.{ .element = .init(.html, "div", .div, &.{}) });
+    const scopes = [_]Index{ .root, a, b };
+    doc.append(.root, b);
+    doc.append(b, a);
+    doc.append(a, try Model.pi(&doc, "marker", Model.x));
+    try Model.check(&doc, &markers, &scopes);
+
+    const start = try Model.pi(&doc, "start", Model.x);
+    doc.insertBefore(b, start, a);
+    const inner = try Model.pi(&doc, "start", Model.y);
+    doc.append(b, inner);
+    doc.append(b, try Model.pi(&doc, "end", ""));
+    try Model.check(&doc, &markers, &scopes);
+    const end = try Model.pi(&doc, "end", "");
+    doc.append(b, end);
+    try Model.check(&doc, &markers, &scopes);
+
+    doc.remove(a);
+    doc.insertBefore(.root, a, b);
+    try Model.check(&doc, &markers, &scopes);
+    doc.remove(a);
+    doc.insertBefore(b, a, end);
+    doc.append(a, try Model.pi(&doc, "end", ""));
+    doc.remove(end);
+    try Model.check(&doc, &markers, &scopes);
+    doc.remove(a);
+    doc.remove(start);
+    doc.remove(inner);
+    try Model.check(&doc, &markers, &scopes);
+    doc.append(b, try Model.pi(&doc, "marker", Model.y));
+    try Model.check(&doc, &markers, &scopes);
+}
