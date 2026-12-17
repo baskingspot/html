@@ -57,6 +57,7 @@ test "splitting the input preserves documents and fragments" {
         "<b><i></b>x<![CDATA[y]]>",
         "<!doctype html><table> \x00a b<tr><td><b><p>a</b>b</table>",
         "<template><svg viewBox='0 0'><foreignObject><textarea>\r\n&amp;",
+        "<svg><?start name='a'>old<?end></svg><template for=a><g><![CDATA[<p>]]></template>",
         "<script><!--<script></script>--></script><p>\x80",
     } });
 }

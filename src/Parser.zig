@@ -25,6 +25,7 @@ const Element = Document.Element;
 const Namespace = Document.Namespace;
 const Node = Document.Node;
 const Tag = Document.Tag;
+const Markers = @import("Markers.zig");
 const Tokenizer = @import("Tokenizer.zig");
 
 const Parser = @This();
@@ -112,6 +113,11 @@ const Chars = struct { class: CharClass, data: []const u8 };
 /// Where to insert a node: in `parent`, before `before`, or at the end.
 const Location = struct { parent: Node.Index, before: Node.Index = .none };
 
+/// A patch lives as long as its template is open, even when the template
+/// insertion mode changes. Ordinary templates have no patch.
+const TemplateMode = struct { mode: Mode, patch: ?Patch };
+const Patch = struct { target: Node.Index, markers: Markers, namespace: Namespace };
+
 /// A marker in the list of active formatting elements.
 const marker: Node.Index = .none;
 
@@ -121,7 +127,7 @@ tokenizer: Tokenizer,
 doc: Document,
 mode: Mode,
 original_mode: Mode,
-template_modes: ArrayList(Mode),
+template_modes: ArrayList(TemplateMode),
 /// The stack of open elements; the current node is last.
 open: ArrayList(Node.Index),
 /// The list of active formatting elements, with `marker` entries.
@@ -168,7 +174,7 @@ pub fn initFragment(gpa: Allocator, context: Context, options: Options) Allocato
             .script => p.tokenizer.setState(.script_data),
             .noscript => if (options.scripting == .enabled) p.tokenizer.setState(.rawtext),
             .plaintext => p.tokenizer.setState(.plaintext),
-            .template => try p.template_modes.append(gpa, .in_template),
+            .template => try p.template_modes.append(gpa, .{ .mode = .in_template, .patch = null }),
             .form => p.form = p.context,
             else => {},
         }
@@ -343,7 +349,7 @@ fn fake(tag: Tag) TagToken {
 
 /// `<![CDATA[` opens a CDATA section only in foreign content.
 fn updateCdata(self: *Parser) void {
-    const foreign = self.open.items.len != 0 and self.el(self.adjustedCurrent()).namespace != .html;
+    const foreign = self.open.items.len != 0 and self.parserNamespace(self.el(self.adjustedCurrent())) != .html;
     self.tokenizer.cdata = if (foreign) .foreign else .html;
 }
 
@@ -364,7 +370,7 @@ fn isForeign(self: *Parser, tok: *const Token) bool {
     if (self.open.items.len == 0 or tok.* == .eof) return false;
     const node = self.adjustedCurrent();
     const e = self.el(node);
-    if (e.namespace == .html) return false;
+    if (self.parserNamespace(e) == .html) return false;
     switch (tok.*) {
         .start_tag => |t| {
             if (isMathmlTextIntegrationPoint(e) and t.tag != .mglyph and t.tag != .malignmark) return false;
@@ -547,15 +553,7 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
             .noframes, .style => return self.rawText(t, .rawtext),
             .script => return self.rawText(t, .script_data),
             .template => {
-                // Keep the marker and mode in step with the open element
-                // even if allocating the element fails.
-                try self.formatting.ensureUnusedCapacity(self.gpa, 1);
-                try self.template_modes.ensureUnusedCapacity(self.gpa, 1);
-                _ = try self.insertHtml(t);
-                self.formatting.appendAssumeCapacity(marker);
-                self.frameset_ok = .not_ok;
-                self.mode = .in_template;
-                self.template_modes.appendAssumeCapacity(.in_template);
+                try self.startTemplate(t);
                 return .done;
             },
             .head => return .done,
@@ -569,7 +567,7 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
             },
             .body, .html, .br => {},
             .template => {
-                _ = self.endTemplate();
+                _ = self.endTemplate(.end_tag);
                 return .done;
             },
             else => return .done,
@@ -581,14 +579,67 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
     return .reprocess;
 }
 
+fn startTemplate(self: *Parser, t: *const TagToken) Allocator.Error!void {
+    // Reserve all three entries before a patch can remove any nodes.
+    try self.open.ensureUnusedCapacity(self.gpa, 1);
+    try self.formatting.ensureUnusedCapacity(self.gpa, 1);
+    try self.template_modes.ensureUnusedCapacity(self.gpa, 1);
+    const template = try self.createElement(.html, t.name, t.tag, t.attributes);
+    const place = self.appropriatePlace(.none);
+    const patch = try self.prepareContentPatching(place.parent, self.el(template));
+    if (patch == null) self.doc.insertBefore(place.parent, template, place.before);
+    self.open.appendAssumeCapacity(template);
+    self.formatting.appendAssumeCapacity(marker);
+    self.frameset_ok = .not_ok;
+    self.mode = if (patch != null and patch.?.namespace != .html) .in_body else .in_template;
+    self.template_modes.appendAssumeCapacity(.{ .mode = self.mode, .patch = patch });
+}
+
+fn prepareContentPatching(self: *Parser, parent: Node.Index, template: *const Element) Allocator.Error!?Patch {
+    const name = template.attribute("for") orelse return null;
+    if (name.len == 0) return null;
+    // The shadowrootmode branch precedes `for`. With declarative shadow
+    // roots disabled it inserts an ordinary template.
+    if (template.attribute("shadowrootmode")) |mode| {
+        if (ascii.eqlIgnoreCase(mode, "open") or ascii.eqlIgnoreCase(mode, "closed")) return null;
+    }
+
+    // The document body can also patch the head. A fragment body or a
+    // body detached by an earlier patch cannot.
+    const stack = self.open.items;
+    const scope = if (self.context == .none and stack.len > 1 and parent == stack[1] and
+        self.isHtml(parent, .body) and self.doc.node(parent).parent == stack[0]) stack[0] else parent;
+    const markers = try Markers.find(&self.doc, scope, name) orelse return null;
+    const target = self.doc.node(markers.start).parent;
+    // A hostless fragment uses the context element. The other fragments
+    // hold the contents of ordinary HTML templates.
+    const context = if (target == .root) self.context else target;
+    var namespace: Namespace = .html;
+    if (self.doc.element(context)) |e| {
+        if (isMathmlTextIntegrationPoint(e) or (e.namespace == .mathml and e.tag == .@"annotation-xml")) return null;
+        if (!isHtmlIntegrationPoint(e)) namespace = e.namespace;
+    }
+    if (markers.start != markers.end) {
+        const start = self.doc.node(markers.start);
+        while (start.next_sibling != markers.end) self.doc.remove(start.next_sibling);
+    }
+    return .{ .target = target, .markers = markers, .namespace = namespace };
+}
+
 /// Close one open template, for `</template>` or EOF. The end tag's
 /// thoroughly implied end tags are a prefix of the same pops; only the
 /// tree construction parse error would distinguish them.
-fn endTemplate(self: *Parser) bool {
+fn endTemplate(self: *Parser, token: enum { end_tag, eof }) bool {
     if (!self.templateOnStack()) return false;
     self.popUntil(.template);
     self.clearToMarker();
-    _ = self.template_modes.pop();
+    const entry = self.template_modes.pop().?;
+    if (token == .end_tag) {
+        if (entry.patch) |patch| {
+            self.doc.remove(patch.markers.start);
+            if (patch.markers.end != .none) self.doc.remove(patch.markers.end);
+        }
+    }
     self.resetMode();
     return true;
 }
@@ -1413,9 +1464,9 @@ fn inTemplate(self: *Parser, tok: *Token) Allocator.Error!Next {
             else => .in_body,
         },
         .end_tag => |t| return if (t.tag == .template) self.step(.in_head, tok) else .done,
-        .eof => return if (self.endTemplate()) .reprocess else .done,
+        .eof => return if (self.endTemplate(.eof)) .reprocess else .done,
     };
-    self.template_modes.items[self.template_modes.items.len - 1] = mode;
+    self.template_modes.items[self.template_modes.items.len - 1].mode = mode;
     self.mode = mode;
     return .reprocess;
 }
@@ -1528,19 +1579,25 @@ fn breaksOut(t: *const TagToken) bool {
     return breakout_tags.contains(t.tag);
 }
 
-/// An HTML tag in foreign content: close the foreign elements, then
-/// process the token as HTML.
+/// An HTML tag cannot break out of a foreign patch. Find the target
+/// before popping anything, since in that case we ignore the token.
 fn breakOut(self: *Parser, tok: *Token) Allocator.Error!Next {
+    var i = self.open.items.len;
     while (true) {
-        const e = self.el(self.current());
-        if (e.namespace == .html or isMathmlTextIntegrationPoint(e) or isHtmlIntegrationPoint(e)) break;
-        _ = self.open.pop();
+        i -= 1;
+        const e = self.el(self.open.items[i]);
+        if (e.namespace == .html) {
+            if (self.parserNamespace(e) != .html) return .done;
+            break;
+        }
+        if (isMathmlTextIntegrationPoint(e) or isHtmlIntegrationPoint(e)) break;
     }
+    self.open.shrinkRetainingCapacity(i + 1);
     return self.step(self.mode, tok);
 }
 
 fn foreignStartTag(self: *Parser, t: *TagToken) Allocator.Error!void {
-    const namespace = self.el(self.adjustedCurrent()).namespace;
+    const namespace = self.parserNamespace(self.el(self.adjustedCurrent()));
     if (namespace == .svg) {
         if (svg_tag_names.get(t.name)) |name| {
             t.name = name;
@@ -1553,18 +1610,21 @@ fn foreignStartTag(self: *Parser, t: *TagToken) Allocator.Error!void {
 }
 
 fn foreignEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
+    if (self.open.items.len == 1) return .done; // Fragment case.
     const name = tok.end_tag.name;
     var i = self.open.items.len - 1;
-    while (i != 0) {
+    while (true) : (i -= 1) {
         const e = self.el(self.open.items[i]);
+        if (e.namespace == .html) {
+            if (e.tag != .template) return self.step(self.mode, tok);
+            if (tok.end_tag.tag == .template) return self.step(.in_head, tok);
+            return .done;
+        }
         if (e.name.len == name.len and ascii.eqlIgnoreCase(e.name, name)) {
             self.open.shrinkRetainingCapacity(i);
             return .done;
         }
-        i -= 1;
-        if (self.el(self.open.items[i]).namespace == .html) return self.step(self.mode, tok);
     }
-    return .done;
 }
 
 /// Adjust MathML or SVG attributes, then foreign attributes, for a token.
@@ -1595,6 +1655,15 @@ fn current(self: *const Parser) Node.Index {
 fn adjustedCurrent(self: *const Parser) Node.Index {
     if (self.context != .none and self.open.items.len == 1) return self.context;
     return self.current();
+}
+
+/// For the adjusted current node or the first HTML element encountered
+/// walking back up the stack, a template is always the innermost one.
+fn parserNamespace(self: *const Parser, e: *const Element) Namespace {
+    if (e.namespace == .html and e.tag == .template) {
+        if (self.template_modes.getLast().patch) |patch| return patch.namespace;
+    }
+    return e.namespace;
 }
 
 fn el(self: *const Parser, node: Node.Index) *const Element {
@@ -1659,6 +1728,12 @@ fn appropriatePlace(self: *const Parser, target: Node.Index) Location {
         }
     }
     if (self.isElement(place.parent) and self.isHtml(place.parent, .template)) {
+        if (self.template_modes.getLast().patch) |patch| {
+            // A nested patch may have removed the end marker.
+            const end = patch.markers.end;
+            const before = if (end != .none and self.doc.node(end).parent == patch.target) end else .none;
+            return .{ .parent = patch.target, .before = before };
+        }
         return .{ .parent = self.el(place.parent).template_contents };
     }
     return self.adjust(place);
@@ -1870,7 +1945,7 @@ fn resetMode(self: *Parser) void {
             .caption => .in_caption,
             .colgroup => .in_column_group,
             .table => .in_table,
-            .template => self.template_modes.items[self.template_modes.items.len - 1],
+            .template => self.template_modes.getLast().mode,
             .head => if (last) null else .in_head,
             .body => .in_body,
             .frameset => .in_frameset,

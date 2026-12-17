@@ -125,7 +125,7 @@ Tree construction applies the standard's rules to the tokenizer's tokens and bui
 - The elements the markup implies. `html`, `head`, and `body` appear even when the markup omits them.
 - Misnested formatting. The adoption agency repairs `<b>one<i>two</b>three</i>` the way browsers do.
 - Tables and foster parenting. Content between `<table>` and its cells moves in front of the table, as the standard requires.
-- `template` elements. The element's contents are a separate fragment, reachable through `Element.template_contents`.
+- `template` elements. An ordinary template holds a separate fragment in `Element.template_contents`. A matching `<template for="x">` instead inserts its contents at `<?marker name="x">` or replaces the range between `<?start name="x">` and `<?end>`. Without a matching marker in scope, the template stays in the tree.
 - Foreign content. SVG and MathML elements keep their namespace and the case of their names, such as `foreignObject`.
 - Quirks mode. The DOCTYPE decides `Document.mode`, and the mode decides a few layout-adjacent rules in the tree.
 
@@ -146,7 +146,7 @@ A `Document` is one array of nodes. A node refers to its parent, children, and s
 
 An `Element` carries its namespace, its local name, its `Tag` (the parser's enum of the tags it treats specially, or `.other`), and its attributes. An attribute carries its namespace, its local name, and its value, so `xlink:href` is name `href` in the XLink namespace. `element.attribute("class")` looks up an HTML attribute by name.
 
-A text node holds an `ArrayList(u8)`, and adjacent text is one node. `insertBefore` and `append` are the building blocks tree construction uses; a document is built by the parser, not edited by hand.
+A text node holds an `ArrayList(u8)`. The parser appends text to the preceding text node when it can. Removing template markers can leave separate text nodes next to each other. `insertBefore` and `append` are the building blocks tree construction uses; a document is built by the parser, not edited by hand.
 
 # The tokenizer
 

@@ -164,12 +164,12 @@ test "a described case does not hide the following cases" {
 test "WPT orders attribute names by UTF-16 code unit" {
     // U+10000 starts with 0xD800, before U+E000 in UTF-16 but after it in UTF-8.
     const expected = "| <b>\n|   x=\"d\"\n|   x\u{10000}=\"c\"\n|   x\u{10001}=\"b\"\n|   x\u{e000}=\"a\"";
-    try expectFragment("div", "<b x\u{e000}=a x\u{10001}=b x\u{10000}=c x=d>", expected);
+    try expectTree("div", "<b x\u{e000}=a x\u{10001}=b x\u{10000}=c x=d>", expected);
 }
 
 test "a block closes a paragraph through a span but not through a button" {
     // </p> inside the button implies an empty p. The outer p is still open.
-    try expectFragment("div", "<p>a<button><section></p>b</section></button>c<span><dialog>d</dialog>e",
+    try expectTree("div", "<p>a<button><section></p>b</section></button>c<span><dialog>d</dialog>e",
         \\| <p>
         \\|   "a"
         \\|   <button>
@@ -185,11 +185,11 @@ test "a block closes a paragraph through a span but not through a button" {
 }
 
 test "ignored NULLs in table text leave no empty text node" {
-    try expectFragment("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
+    try expectTree("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }
 
 test "a template fragment keeps its context after closing an inner template" {
-    try expectFragment("template", "</template><template><tr><td>first</template><form><form>last",
+    try expectTree("template", "</template><template><tr><td>first</template><form><form>last",
         \\| <template>
         \\|   content
         \\|     <tr>
@@ -204,26 +204,26 @@ test "a template fragment keeps its context after closing an inner template" {
 test "only mixed table text reconstructs formatting and moves before the table" {
     const start = "<b><i></b><table>";
     const tree = "| <b>\n|   <i>\n";
-    try expectFragment("div", start ++ " \x00\t</table>", tree ++ "| <table>\n|   \" \t\"");
-    try expectFragment("div", start ++ " \x00a b\t</table>", tree ++ "| <i>\n|   \" a b\t\"\n| <table>");
+    try expectTree("div", start ++ " \x00\t</table>", tree ++ "| <table>\n|   \" \t\"");
+    try expectTree("div", start ++ " \x00a b\t</table>", tree ++ "| <i>\n|   \" a b\t\"\n| <table>");
 
     // After the cell closes, the template is the current node in table mode.
     const template = "<template><td></td><b><i></b>";
     const content = "| <template>\n|   content\n|     <td>\n|     <b>\n|       <i>\n";
-    try expectFragment("div", template ++ " </template>", content ++ "|     \" \"");
-    try expectFragment("div", template ++ " a</template>", content ++ "|     <i>\n|       \" a\"");
+    try expectTree("div", template ++ " </template>", content ++ "|     \" \"");
+    try expectTree("div", template ++ " a</template>", content ++ "|     <i>\n|       \" a\"");
 }
 
 test "CDATA uses the current node after reconstructing formatting elements" {
     // The first character after </b> reopens the HTML i inside foreignObject.
-    try expectFragment("svg foreignObject", "<b><i></b>x<![CDATA[y]]>",
+    try expectTree("svg foreignObject", "<b><i></b>x<![CDATA[y]]>",
         \\| <b>
         \\|   <i>
         \\| <i>
         \\|   "x"
         \\|   <!-- [CDATA[y]] -->
     );
-    try expectFragment("svg foreignObject", "<b><i></b><![CDATA[y]]>",
+    try expectTree("svg foreignObject", "<b><i></b><![CDATA[y]]>",
         \\| <b>
         \\|   <i>
         \\| <i>
@@ -231,7 +231,75 @@ test "CDATA uses the current node after reconstructing formatting elements" {
     );
 }
 
-fn expectFragment(context: []const u8, data: []const u8, expected: []const u8) !void {
+test "a template in the body can patch the head in a document but not a fragment" {
+    const input = "<head><?marker name='a&#38;b'></head><body><template for='a&amp;b'><meta></template>";
+    try expectTree(null, input,
+        \\| <html>
+        \\|   <head>
+        \\|     <meta>
+        \\|   <body>
+    );
+    try expectTree("html", input,
+        \\| <head>
+        \\|   <?marker name='a&#38;b'?>
+        \\| <body>
+        \\|   <template>
+        \\|     for="a&b"
+        \\|     content
+        \\|       <meta>
+    );
+}
+
+test "a patch finds the first marker in tree order, outside plain template contents" {
+    try expectTree("div", "<template><?marker name='p'></template><i>A<?marker name='p'>B</i>" ++
+        "<?marker name='p'><template for=p>X</template>",
+        \\| <template>
+        \\|   content
+        \\|     <?marker name='p'?>
+        \\| <i>
+        \\|   "AX"
+        \\|   "B"
+        \\| <?marker name='p'?>
+    );
+}
+
+test "range patches count sibling starts, and extend to the last child without an end" {
+    const range = "A<?start name='p'><i><?end></i><?start>old<?end>";
+    try expectTree("div", range ++ "<?end>B<template for=p>X</template>", "| \"A\"\n| \"X\"\n| \"B\"");
+    try expectTree("div", range ++ "B<template for=p>X</template>", "| \"A\"\n| \"X\"");
+    // Only the end tag removes the markers. EOF pops the template.
+    try expectTree("div", "<?start name='p'>old<?end><template for=p>X", "| <?start name='p'?>\n| \"X\"\n| <?end ?>");
+}
+
+test "a patch appends when a nested template removes its marker" {
+    try expectTree("div", "<?marker name='p'>Z<template for=p>A<template for=p>B</template>C</template>",
+        \\| "AB"
+        \\| "ZC"
+    );
+}
+
+test "a patch uses the target namespace until the template closes" {
+    try expectTree("div", "<svg><?marker name='s'><desc><?marker name='d'></desc></svg>" ++
+        "<template for=s><![CDATA[<x>]]><g><p><clippath/></template><template for=d><b>ok</template>after",
+        \\| <svg svg>
+        \\|   "<x>"
+        \\|   <svg g>
+        \\|     <svg clipPath>
+        \\|   <svg desc>
+        \\|     <b>
+        \\|       "ok"
+        \\| "after"
+    );
+    try expectTree("math mi", "<?marker name='x'><template for=x>no</template>",
+        \\| <?marker name='x'?>
+        \\| <template>
+        \\|   for="x"
+        \\|   content
+        \\|     "no"
+    );
+}
+
+fn expectTree(context: ?[]const u8, data: []const u8, expected: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const case: Case = .{ .data = data, .fragment = context, .scripting = null, .expected = expected };

@@ -35,6 +35,7 @@ test "allocation failures unwind the parser, fragment and tokenizer" {
 
 fn parseDocument(gpa: Allocator) !void {
     var doc = try parse(gpa, "<!doctype html><?pi data?><body lang=en><body class=x>" ++
+        "<?start name='slot' id='1'>old<?end><template for=slot>new</template>" ++
         "<x-card title='a&amp;b'><b><i><p>one</b>two</i>" ++
         "<template><table>foster<tr><td>cell</table></template>", .{});
     defer doc.deinit();

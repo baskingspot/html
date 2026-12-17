@@ -69,7 +69,8 @@ pub const Node = struct {
         fragment,
         doctype: Doctype,
         element: Element,
-        /// Adjacent text is one node, so this grows as the parser appends.
+        /// Grows as the parser appends text. Removing template markers can
+        /// leave separate text nodes next to each other.
         text: ArrayList(u8),
         comment: []const u8,
         processing_instruction: ProcessingInstruction,
