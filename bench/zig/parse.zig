@@ -76,6 +76,8 @@ fn load(io: Io, allocator: Allocator) ![]const Doc {
         const name = try allocator.dupe(u8, entry.name[0 .. entry.name.len - ".html".len]);
         try list.append(allocator, .{ .name = name, .data = data });
     }
+    // Without sub-benchmarks, testingx would time the empty parent instead.
+    if (list.items.len == 0) std.process.fatal("parse-zig: no HTML files in {s} (run `just bench-corpus`)", .{corpus});
     mem.sort(Doc, list.items, {}, struct {
         fn lessThan(_: void, x: Doc, y: Doc) bool {
             return mem.lessThan(u8, x.name, y.name);

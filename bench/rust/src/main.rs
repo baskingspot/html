@@ -69,6 +69,9 @@ fn load() -> Vec<Document> {
             data: std::fs::read(&path).unwrap(),
         })
         .collect();
+    if docs.is_empty() {
+        fail(&format!("no HTML files in {CORPUS} (run `just bench-corpus`)"));
+    }
     docs.sort_by(|a, b| a.name.cmp(&b.name));
     docs
 }
@@ -107,15 +110,17 @@ fn bench(data: &[u8]) -> (u64, Duration) {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let docs = load();
-    if args.get(1).is_some_and(|a| a == "check") {
-        return check(&docs);
-    }
-    let count: u32 = match args.iter().position(|a| a == "--count") {
-        Some(i) => args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or_else(|| fail("--count needs a number")),
-        None => 1,
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let count = match args.as_slice() {
+        [] => 1,
+        [cmd] if cmd == "check" => return check(&load()),
+        [flag, n] if flag == "--count" => n
+            .parse::<std::num::NonZeroU32>()
+            .unwrap_or_else(|_| fail("--count needs a positive integer"))
+            .get(),
+        _ => fail("usage: parse-rust [check | --count N]"),
     };
+    let docs = load();
     for _ in 0..count {
         for doc in &docs {
             let (n, elapsed) = bench(&doc.data);

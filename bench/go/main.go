@@ -49,6 +49,9 @@ func load() []document {
 		}
 		docs = append(docs, document{strings.TrimSuffix(entry.Name(), ".html"), data})
 	}
+	if len(docs) == 0 {
+		fail("no HTML files in %s (run `just bench-corpus`)", corpus)
+	}
 	sort.Slice(docs, func(i, j int) bool { return docs[i].name < docs[j].name })
 	return docs
 }
@@ -73,11 +76,17 @@ func main() {
 	testing.Init()
 	count := flag.Int("count", 1, "run each benchmark N times")
 	flag.Parse()
-	docs := load()
-	if flag.Arg(0) == "check" {
-		check(docs)
+	if *count < 1 {
+		fail("-count needs a positive integer")
+	}
+	if flag.NArg() == 1 && flag.Arg(0) == "check" {
+		check(load())
 		return
 	}
+	if flag.NArg() != 0 {
+		fail("usage: parse-go [check | -count N]")
+	}
+	docs := load()
 	for range *count {
 		for _, doc := range docs {
 			if _, err := parse(doc.data); err != nil {
