@@ -23,7 +23,10 @@ Scratch on the gpa, freed by `Parser.deinit`, so the document holds only the
 tree:
 
 - Parser: the open elements, active formatting elements, template modes,
-  attribute scratch, and pending table text.
+  attribute scratch, and pending table text. Only a `<template for>` lookup
+  builds the marker index. Its decoded names live in a separate scratch
+  arena, so returning a document does not keep them. See
+  `results/marker-lookup-20261217.md`.
 - Tokenizer: the input buffer and one `ArrayList` per kind of token data. Each
   is cleared with `clearRetainingCapacity` per token, so allocation stops once
   they are warm. A token's slices borrow them until the next `next`.

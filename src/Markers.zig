@@ -2,33 +2,70 @@
 //! the same marker twice. A range with no end runs to the last child.
 
 const std = @import("std");
+const ArrayList = std.ArrayList;
 const print = std.debug.print;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
-const Utf8View = std.unicode.Utf8View;
+const unicode = std.unicode;
 
 const Document = @import("Document.zig");
 const Index = Document.Node.Index;
 
 const Markers = @This();
 
-start: Index,
-end: Index,
+pub const Pair = struct { start: Index, end: Index };
 
-/// Find markers in tree order. A template's contents are a separate tree,
-/// and earlier patches can have removed or reordered nodes.
-pub fn find(doc: *const Document, scope: Index, name: []const u8) Allocator.Error!?Markers {
+/// A unique marker needs only a scope check. For repeated names, `.none`
+/// means we must consult the tree to find the first one in the current order.
+/// Once ambiguous, a name stays on that path even if a patch removes a copy.
+names: std.array_hash_map.String(Index),
+strings: std.heap.ArenaAllocator,
+buf: ArrayList(u8),
+checked: usize,
+
+pub fn init(gpa: Allocator) Markers {
+    return .{ .names = .empty, .strings = .init(gpa), .buf = .empty, .checked = 0 };
+}
+
+pub fn deinit(self: *Markers, gpa: Allocator) void {
+    self.names.deinit(gpa);
+    self.strings.deinit();
+    self.buf.deinit(gpa);
+    self.* = undefined;
+}
+
+/// Only a `<template for>` needs the index. Node slots are never reused,
+/// so each lookup need only consider the nodes created since the last one.
+pub fn find(self: *Markers, doc: *const Document, scope: Index, name: []const u8) Allocator.Error!?Pair {
+    for (doc.nodes.items[self.checked..], self.checked..) |*node, i| {
+        if (node.data != .processing_instruction or node.parent == .none) continue;
+        if (!try readName(doc.gpa, node.data.processing_instruction, &self.buf)) continue;
+        const id: Index = @fromBackingInt(@intCast(i));
+        if (self.names.getPtr(self.buf.items)) |old| {
+            // Once a patch removes a PI the parser never reattaches it.
+            old.* = if (old.* != .none and doc.node(old.*).parent == .none) id else .none;
+        } else {
+            const key = try self.strings.allocator().dupe(u8, self.buf.items);
+            try self.names.putNoClobber(doc.gpa, key, id);
+        }
+    }
+    self.checked = doc.nodes.items.len;
+
+    var start = self.names.get(name) orelse return null;
+    if (start == .none) {
+        start = try first(doc, scope, name, &self.buf) orelse return null;
+    } else if (!doc.isInclusiveAncestor(scope, start)) return null;
+    const point = mem.eql(u8, doc.node(start).data.processing_instruction.target, "marker");
+    return .{ .start = start, .end = if (point) start else findEnd(doc, start) };
+}
+
+fn first(doc: *const Document, scope: Index, name: []const u8, buf: *ArrayList(u8)) Allocator.Error!?Index {
     var node = doc.node(scope).first_child;
     while (node != .none) : (node = next(doc, scope, node)) {
         const data = doc.node(node).data;
         if (data != .processing_instruction) continue;
-        const pi = data.processing_instruction;
-        const point = mem.eql(u8, pi.target, "marker");
-        if (!point and !mem.eql(u8, pi.target, "start")) continue;
-        if (try matches(doc.gpa, pi.data, name)) {
-            return .{ .start = node, .end = if (point) node else findEnd(doc, node) };
-        }
+        if (try readName(doc.gpa, data.processing_instruction, buf) and mem.eql(u8, buf.items, name)) return node;
     }
     return null;
 }
@@ -65,11 +102,12 @@ const space = " \t\r\n";
 
 /// DOM's “update attributes from data” uses xml-stylesheet §3 and XML 1.0.
 /// A duplicate or malformed pseudo-attribute invalidates the whole list.
-fn matches(gpa: Allocator, data: []const u8, name: []const u8) Allocator.Error!bool {
+fn readName(gpa: Allocator, pi: Document.ProcessingInstruction, name: *ArrayList(u8)) Allocator.Error!bool {
+    name.clearRetainingCapacity();
+    if (!mem.eql(u8, pi.target, "marker") and !mem.eql(u8, pi.target, "start")) return false;
     var others: std.array_hash_map.String(void) = .empty;
     defer others.deinit(gpa);
-    var matched = false;
-    var rest = mem.trimStart(u8, data, space);
+    var rest = mem.trimStart(u8, pi.data, space);
     while (rest.len != 0) {
         const key, const rhs = mem.cutScalar(u8, rest, '=') orelse return false;
         const attr = mem.trimEnd(u8, key, space);
@@ -77,8 +115,10 @@ fn matches(gpa: Allocator, data: []const u8, name: []const u8) Allocator.Error!b
         if (quoted.len == 0 or (quoted[0] != '"' and quoted[0] != '\'')) return false;
         const value, const after = mem.cutScalar(u8, quoted[1..], quoted[0]) orelse return false;
         if (mem.eql(u8, attr, "name")) {
-            if (matched or !validValue(value, name)) return false;
-            matched = true;
+            if (name.items.len != 0 or value.len == 0) return false;
+            // Decoding a reference never makes the value longer.
+            try name.ensureTotalCapacityPrecise(gpa, value.len);
+            if (!validValue(value, name)) return false;
         } else {
             if (!validName(attr) or !validValue(value, null)) return false;
             if ((try others.getOrPut(gpa, attr)).found_existing) return false;
@@ -86,14 +126,12 @@ fn matches(gpa: Allocator, data: []const u8, name: []const u8) Allocator.Error!b
         rest = mem.trimStart(u8, after, space);
         if (after.len != 0 and rest.len == after.len) return false;
     }
-    return matched;
+    return name.items.len != 0;
 }
 
-/// Both strings come from the tokenizer as UTF-8. Compare the name as we
-/// decode references. Other attributes only need validation.
-fn validValue(value: []const u8, name: ?[]const u8) bool {
-    var chars = Utf8View.initUnchecked(value).iterator();
-    var expected = Utf8View.initUnchecked(name orelse "").iterator();
+/// Decode the name. Other attributes only need validation.
+fn validValue(value: []const u8, name: ?*ArrayList(u8)) bool {
+    var chars = unicode.Utf8View.initUnchecked(value).iterator();
     while (chars.nextCodepoint()) |c| {
         const cp = switch (c) {
             '<' => return false,
@@ -110,9 +148,11 @@ fn validValue(value: []const u8, name: ?[]const u8) bool {
             9, 10, 13, 0x20...0xD7FF, 0xE000...0xFFFD, 0x10000...0x10FFFF => {},
             else => return false,
         }
-        if (name != null and expected.nextCodepoint() != cp) return false;
+        if (name) |out| {
+            out.items.len += unicode.utf8Encode(cp, out.unusedCapacitySlice()) catch unreachable;
+        }
     }
-    return expected.nextCodepoint() == null;
+    return true;
 }
 
 fn reference(ref: []const u8) ?u21 {
@@ -129,7 +169,7 @@ fn reference(ref: []const u8) ?u21 {
 }
 
 fn validName(name: []const u8) bool {
-    var chars = Utf8View.initUnchecked(name).iterator();
+    var chars = unicode.Utf8View.initUnchecked(name).iterator();
     if (!isNameStart(chars.nextCodepoint() orelse return false)) return false;
     while (chars.nextCodepoint()) |c| switch (c) {
         '-', '.', '0'...'9', 0xB7, 0x300...0x36F, 0x203F...0x2040 => {},
@@ -149,6 +189,12 @@ fn isNameStart(cp: u21) bool {
         0x10000...0xEFFFF => true,
         else => false,
     };
+}
+
+fn matches(gpa: Allocator, data: []const u8, name: []const u8) Allocator.Error!bool {
+    var buf: ArrayList(u8) = .empty;
+    defer buf.deinit(gpa);
+    return try readName(gpa, .{ .target = "marker", .data = data }, &buf) and mem.eql(u8, buf.items, name);
 }
 
 test "marker names use XML pseudo-attributes and references" {

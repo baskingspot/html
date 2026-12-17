@@ -263,6 +263,23 @@ test "a patch finds the first marker in tree order, outside plain template conte
     );
 }
 
+test "a patch can insert an earlier marker or detach a marker's parent" {
+    try expectTree("div", "<?marker name='before'><?marker name='x'>" ++
+        "<template for=before><?marker name='&#x78;'></template><template for=x><i></i></template>",
+        \\| <i>
+        \\| <?marker name='x'?>
+    );
+    try expectTree("div", "<?start name='r'><i><?marker name='x'></i><?end>" ++
+        "<template for=r>A</template><template for=x>B</template><?marker name='r'><template for=r>C</template>",
+        \\| "A"
+        \\| <template>
+        \\|   for="x"
+        \\|   content
+        \\|     "B"
+        \\| "C"
+    );
+}
+
 test "range patches count sibling starts, and extend to the last child without an end" {
     const range = "A<?start name='p'><i><?end></i><?start>old<?end>";
     try expectTree("div", range ++ "<?end>B<template for=p>X</template>", "| \"A\"\n| \"X\"\n| \"B\"");

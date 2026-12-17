@@ -116,7 +116,7 @@ const Location = struct { parent: Node.Index, before: Node.Index = .none };
 /// A patch lives as long as its template is open, even when the template
 /// insertion mode changes. Ordinary templates have no patch.
 const TemplateMode = struct { mode: Mode, patch: ?Patch };
-const Patch = struct { target: Node.Index, markers: Markers, namespace: Namespace };
+const Patch = struct { target: Node.Index, markers: Markers.Pair, namespace: Namespace };
 
 /// A marker in the list of active formatting elements.
 const marker: Node.Index = .none;
@@ -128,6 +128,7 @@ doc: Document,
 mode: Mode,
 original_mode: Mode,
 template_modes: ArrayList(TemplateMode),
+patch_markers: Markers,
 /// The stack of open elements; the current node is last.
 open: ArrayList(Node.Index),
 /// The list of active formatting elements, with `marker` entries.
@@ -196,6 +197,7 @@ fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment })
         .mode = .initial,
         .original_mode = .initial,
         .template_modes = .empty,
+        .patch_markers = .init(gpa),
         .open = .empty,
         .formatting = .empty,
         .head = .none,
@@ -218,6 +220,7 @@ pub fn deinit(self: *Parser) void {
     self.tokenizer.deinit();
     if (self.run == .parsing) self.doc.deinit();
     self.template_modes.deinit(gpa);
+    self.patch_markers.deinit(gpa);
     self.open.deinit(gpa);
     self.formatting.deinit(gpa);
     self.attributes.deinit(gpa);
@@ -609,7 +612,7 @@ fn prepareContentPatching(self: *Parser, parent: Node.Index, template: *const El
     const stack = self.open.items;
     const scope = if (self.context == .none and stack.len > 1 and parent == stack[1] and
         self.isHtml(parent, .body) and self.doc.node(parent).parent == stack[0]) stack[0] else parent;
-    const markers = try Markers.find(&self.doc, scope, name) orelse return null;
+    const markers = try self.patch_markers.find(&self.doc, scope, name) orelse return null;
     const target = self.doc.node(markers.start).parent;
     // A hostless fragment uses the context element. The other fragments
     // hold the contents of ordinary HTML templates.
