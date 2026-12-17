@@ -257,11 +257,11 @@ const AttributeFate = enum { kept, dropped };
 
 const DoctypeField = enum { name, public_id, system_id };
 
-/// An attribute's bytes in `attribute_bytes`, as offsets so the list can grow.
+/// Offsets in `attribute_bytes` survive growth. A value runs from the end
+/// of its name to the next name, or to the end of the buffer.
 const AttributeSpan = struct {
-    name_start: u32,
-    name_end: u32,
-    value_end: u32,
+    name_start: usize,
+    name_end: usize,
 };
 
 /// The next character: a code point and the bytes it took, or the end of
@@ -291,9 +291,9 @@ gpa: Allocator,
 options: Options,
 /// Fed bytes not yet consumed start at `pos`.
 input: ArrayList(u8),
-pos: u32,
+pos: usize,
 /// Bytes before this offset have had their input stream checks.
-checked: u32,
+checked: usize,
 input_end: InputEnd,
 /// The position of the character at `pos`.
 line: u32,
@@ -387,7 +387,6 @@ pub fn feed(self: *Tokenizer, bytes: []const u8) Allocator.Error!void {
         self.checked -|= consumed;
         self.pos = 0;
     }
-    assert(self.input.items.len + bytes.len <= std.math.maxInt(u32));
     try self.input.appendSlice(self.gpa, bytes);
 }
 
@@ -561,7 +560,7 @@ fn takeRun(self: *Tokenizer, comptime stops: []const u8) []const u8 {
             i += n;
         }
     }
-    self.pos += @intCast(i);
+    self.pos += i;
     self.line = line;
     self.column = column;
     return bytes[0..i];
@@ -630,13 +629,15 @@ fn emit(self: *Tokenizer, ready: Ready) void {
 
 /// Finish the current tag token: resolve its attributes and emit it.
 fn emitTag(self: *Tokenizer) Allocator.Error!void {
-    self.attributes.clearRetainingCapacity();
+    const spans = self.attribute_spans.items;
     const bytes = self.attribute_bytes.items;
-    for (self.attribute_spans.items) |span| {
-        try self.attributes.append(self.gpa, .{
+    try self.attributes.resize(self.gpa, spans.len);
+    for (spans, self.attributes.items, 0..) |span, *attr, i| {
+        const end = if (i + 1 < spans.len) spans[i + 1].name_start else bytes.len;
+        attr.* = .{
             .name = bytes[span.name_start..span.name_end],
-            .value = bytes[span.name_end..span.value_end],
-        });
+            .value = bytes[span.name_end..end],
+        };
     }
     switch (self.tag_kind) {
         .start => {
@@ -683,12 +684,8 @@ fn isAppropriateEndTag(self: *const Tokenizer) bool {
 }
 
 fn startAttribute(self: *Tokenizer) Allocator.Error!void {
-    const start: u32 = @intCast(self.attribute_bytes.items.len);
-    try self.attribute_spans.append(self.gpa, .{
-        .name_start = start,
-        .name_end = start,
-        .value_end = start,
-    });
+    const start = self.attribute_bytes.items.len;
+    try self.attribute_spans.append(self.gpa, .{ .name_start = start, .name_end = start });
     self.attribute_fate = .kept;
 }
 
@@ -701,9 +698,8 @@ fn appendAttributeName(self: *Tokenizer, cp: u21) Allocator.Error!void {
 fn finishAttributeName(self: *Tokenizer) void {
     const spans = self.attribute_spans.items;
     const current = &spans[spans.len - 1];
-    current.name_end = @intCast(self.attribute_bytes.items.len);
-    current.value_end = current.name_end;
     const bytes = self.attribute_bytes.items;
+    current.name_end = bytes.len;
     const name = bytes[current.name_start..current.name_end];
     for (spans[0 .. spans.len - 1]) |span| {
         if (!mem.eql(u8, bytes[span.name_start..span.name_end], name)) continue;
@@ -718,18 +714,11 @@ fn finishAttributeName(self: *Tokenizer) void {
 fn appendAttributeValue(self: *Tokenizer, cp: u21) Allocator.Error!void {
     if (self.attribute_fate == .dropped) return;
     try appendCodepoint(self.gpa, &self.attribute_bytes, cp);
-    self.syncAttributeValue();
 }
 
 fn appendAttributeValueBytes(self: *Tokenizer, bytes: []const u8) Allocator.Error!void {
     if (self.attribute_fate == .dropped) return;
     try self.attribute_bytes.appendSlice(self.gpa, bytes);
-    self.syncAttributeValue();
-}
-
-fn syncAttributeValue(self: *Tokenizer) void {
-    const spans = self.attribute_spans.items;
-    spans[spans.len - 1].value_end = @intCast(self.attribute_bytes.items.len);
 }
 
 // The state machine
@@ -2230,6 +2219,18 @@ test "a token split across feeds waits for the rest" {
     tokenizer.finish();
     try testing.expectEqual(.eof, try tokenizer.next());
     try testing.expectEqual(.eof, try tokenizer.next());
+}
+
+test "dropped attributes leave the preceding value intact" {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{});
+    defer tokenizer.deinit();
+    try tokenizer.feed("<a x=first X='&amp;ignore' y z=last Z=&bogus;>");
+    const tag = (try tokenizer.next()).?.start_tag;
+    try testing.expectEqualDeep(@as([]const Attribute, &.{
+        .{ .name = "x", .value = "first" },
+        .{ .name = "y", .value = "" },
+        .{ .name = "z", .value = "last" },
+    }), tag.attributes);
 }
 
 test "the input error after <! precedes the comment error at every split" {
