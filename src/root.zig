@@ -90,8 +90,15 @@ test "feeding more bytes preserves the last token's slices" {
     try tokenizer.feed(&input);
     @memset(&input, 0);
     const tag = (try tokenizer.next()).?.start_tag;
-    try tokenizer.feed("<another title='different'>");
+    try tokenizer.feed("text<?work data?>");
     try testing.expectEqualStrings("x-note", tag.name);
     try testing.expectEqualStrings("title", tag.attributes[0].name);
     try testing.expectEqualStrings("a&b", tag.attributes[0].value);
+
+    try testing.expectEqualStrings("text", (try tokenizer.next()).?.text);
+    const pi = (try tokenizer.next()).?.processing_instruction;
+    try tokenizer.feed("&amp;");
+    try testing.expectEqualStrings("work", pi.target);
+    try testing.expectEqualStrings("data", pi.data);
+    try testing.expectEqualStrings("&", (try tokenizer.next()).?.text);
 }

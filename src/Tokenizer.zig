@@ -317,7 +317,6 @@ doctype_public_id: ArrayList(u8),
 doctype_system_id: ArrayList(u8),
 doctype_present: std.EnumSet(DoctypeField),
 force_quirks: bool,
-pi_target: ArrayList(u8),
 pi_data: ArrayList(u8),
 char_ref_code: u32,
 ready: ?Ready,
@@ -355,7 +354,6 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .doctype_system_id = .empty,
         .doctype_present = .{},
         .force_quirks = false,
-        .pi_target = .empty,
         .pi_data = .empty,
         .char_ref_code = 0,
         .ready = null,
@@ -371,7 +369,7 @@ pub fn deinit(self: *Tokenizer) void {
         &self.tag_name,     &self.attribute_bytes,   &self.attribute_spans,
         &self.attributes,   &self.last_start_tag,    &self.comment,
         &self.doctype_name, &self.doctype_public_id, &self.doctype_system_id,
-        &self.pi_target,    &self.pi_data,           &self.errors,
+        &self.pi_data,      &self.errors,
     }) |list| list.deinit(gpa);
     self.* = undefined;
 }
@@ -450,8 +448,9 @@ fn token(self: *const Tokenizer, ready: Ready) Token {
         .start_tag => .{ .start_tag = self.tagValue() },
         .end_tag => .{ .end_tag = self.tagValue() },
         .comment => .{ .comment = self.comment.items },
+        // The data states leave the target in the temporary buffer.
         .processing_instruction => .{ .processing_instruction = .{
-            .target = self.pi_target.items,
+            .target = self.temp.items,
             .data = self.pi_data.items,
         } },
         .eof => .eof,
@@ -1871,8 +1870,6 @@ fn processingInstructionTarget(self: *Tokenizer, c: Char) Allocator.Error!void {
             if (ascii.eqlIgnoreCase(target, "xml") or ascii.eqlIgnoreCase(target, "xml-stylesheet")) {
                 return self.processingInstructionToComment(.disallowed_processing_instruction_target);
             }
-            self.pi_target.clearRetainingCapacity();
-            try self.pi_target.appendSlice(self.gpa, target);
             self.pi_data.clearRetainingCapacity();
             self.state = .after_processing_instruction_target;
         },
