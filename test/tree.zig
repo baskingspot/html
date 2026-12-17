@@ -221,6 +221,21 @@ test "formatting reconstruction keeps the last three matches regardless of attri
     try testing.expectEqualStrings("z", doc.node(node).data.text.items);
 }
 
+test "the adoption bookmark stays after the first clone when earlier entries disappear" {
+    // Eight blocks exhaust the outer loop, leaving b active. The first pass
+    // cloned s, em and u, then removed i. Closing the section exposes their
+    // order when the text reconstructs the remaining formatting elements.
+    const input = "<section><b><i><u><em><s><div><div><div><div><div><div><div><div></b></section>z";
+    var doc = try parseBoth(input, .init(.html, "div"), .{});
+    defer doc.deinit();
+    var node = doc.node(.root).last_child;
+    for ([_]Document.Tag{ .u, .em, .s, .b }) |tag| {
+        try testing.expectEqual(tag, doc.element(node).?.tag);
+        node = doc.node(node).first_child;
+    }
+    try testing.expectEqualStrings("z", doc.node(node).data.text.items);
+}
+
 test "a template fragment keeps its context after closing an inner template" {
     try expectTree("template", "</template><template><tr><td>first</template><form><form>last",
         \\| <template>

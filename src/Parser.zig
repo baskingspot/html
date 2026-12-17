@@ -1120,8 +1120,9 @@ fn adoptionAgency(self: *Parser, subject: []const u8) Allocator.Error!Adoption {
 fn adoptOnce(self: *Parser, formatting_element: Node.Index, fe_open: usize, furthest_open: usize) Allocator.Error!void {
     const furthest_block = self.open.items[furthest_open];
     const common_ancestor = self.open.items[fe_open - 1];
-    var bookmark = self.formattingIndex(formatting_element).?;
-    var bookmark_moved = false;
+    // Removing earlier entries can shift the bookmark but never removes
+    // the first clone, which the backward walk has already passed.
+    var bookmark_after: Node.Index = .none;
     var last_node = furthest_block;
     var node_open = furthest_open;
     var inner: u32 = 0;
@@ -1133,7 +1134,6 @@ fn adoptOnce(self: *Parser, formatting_element: Node.Index, fe_open: usize, furt
         var fi = self.formattingIndex(node);
         if (inner > 3 and fi != null) {
             _ = self.formatting.orderedRemove(fi.?);
-            if (fi.? < bookmark) bookmark -= 1;
             fi = null;
         }
         const i = fi orelse {
@@ -1143,10 +1143,7 @@ fn adoptOnce(self: *Parser, formatting_element: Node.Index, fe_open: usize, furt
         node = try self.cloneElement(node);
         self.formatting.items[i] = node;
         self.open.items[node_open] = node;
-        if (!bookmark_moved) {
-            bookmark = i + 1;
-            bookmark_moved = true;
-        }
+        if (bookmark_after == .none) bookmark_after = node;
         self.doc.remove(last_node);
         self.doc.append(node, last_node);
         last_node = node;
@@ -1157,16 +1154,18 @@ fn adoptOnce(self: *Parser, formatting_element: Node.Index, fe_open: usize, furt
         self.doc.insertBefore(place.parent, last_node, place.before);
     }
     const new_element = try self.cloneElement(formatting_element);
+    const fe_index = self.formattingIndex(formatting_element).?;
+    _ = self.formatting.orderedRemove(fe_index);
+    const bookmark = if (bookmark_after == .none) fe_index else self.formattingIndex(bookmark_after).? + 1;
+    self.formatting.insertAssumeCapacity(bookmark, new_element);
+    _ = self.open.orderedRemove(fe_open);
+    self.open.insertAssumeCapacity(self.openIndex(furthest_block).? + 1, new_element);
     while (self.doc.node(furthest_block).first_child != .none) {
         const child = self.doc.node(furthest_block).first_child;
         self.doc.remove(child);
         self.doc.append(new_element, child);
     }
     self.doc.append(furthest_block, new_element);
-    try self.formatting.insert(self.gpa, bookmark, new_element);
-    _ = self.formatting.orderedRemove(self.formattingIndex(formatting_element).?);
-    self.removeOpen(formatting_element);
-    try self.open.insert(self.gpa, self.openIndex(furthest_block).? + 1, new_element);
 }
 
 fn inText(self: *Parser, tok: *Token) Allocator.Error!Next {

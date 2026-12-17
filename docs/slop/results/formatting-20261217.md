@@ -70,3 +70,32 @@ The apparent Wikipedia slowdown did not repeat with the same binaries,
                      │   sec/op    │   sec/op     vs base          │
 Parse/wikipedia-html   5.869m ± 3%   5.859m ± 4%  ~ (p=0.877 n=26)
 ```
+
+## Replace entries without growing the list
+
+The adoption agency algorithm replaces one formatting entry. Inserting
+before removing the old one could still grow a full list. With 33 active
+entries, the 175-byte `full` input below grew the list from 33 to 83 slots.
+Keeping the bookmark relative to the first clone allows removing the old
+entry before inserting its replacement. Capacity stayed at 33. `check`
+reported 10 allocations and 7,094 bytes, down from 11 and 7,426. No change
+in allocations on the other three inputs or clear change in time.
+
+Checked the reconstructed order after eight passes and compared trees
+before and after on 62,500 inputs. Both binaries use the paired attribute
+comparison above. Same machine, 14 alternating rounds of 220 ms, no prefix:
+
+- `full`: three copies of `<i><u><em><strong><small><big><font><tt><s><strike>` then `<code><nobr><b><p></b>`.
+- `balanced`: 512 copies of `<p><strong>A <i>B</i></strong></p>`.
+- `move`: 512 copies of `<object><s><b><i><u><em><strong><p><small>x</b>y</p>z</object>`.
+- `stay`: 512 copies of `<object><b><p>x</b>y</object>`.
+
+```
+               │     old     │                new                 │
+               │   sec/op    │   sec/op     vs base               │
+Parse/balanced   510.7µ ± 9%   522.3µ ± 4%       ~ (p=0.910 n=14)
+Parse/full       6.418µ ± 3%   6.265µ ± 2%       ~ (p=0.056 n=14)
+Parse/move       1.293m ± 2%   1.310m ± 2%       ~ (p=0.541 n=14)
+Parse/stay       498.0µ ± 2%   498.5µ ± 3%       ~ (p=0.769 n=14)
+geomean          214.3µ        215.0µ       +0.30%
+```
