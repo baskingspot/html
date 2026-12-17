@@ -14,6 +14,9 @@ pub fn build(b: *std.Build) !void {
 
     if (b.pkg_hash.len != 0) return;
 
+    // Register the option even on the first pass that fetches testingx.
+    const case = b.option([]const u8, "case", "Replay FILE:NUMBER with test-tokenizer or test-tree (one-based)");
+
     // Every step below needs testingx, which is lazy so a consumer never
     // fetches it. On the first configure pass it is not fetched yet, and the
     // build runner fetches it and reruns this script.
@@ -31,7 +34,10 @@ pub fn build(b: *std.Build) !void {
     const fuzz = b.step("fuzz", "Fuzz the streaming tokenizer and parser with --fuzz=N");
     const bench = b.step("bench", "Run the parse benchmarks (ReleaseFast); the numbers are not claims");
     const bench_install = b.step("bench-install", "Install the parse benchmark driver (zig-out/bin/parse-zig)");
-    const case = b.option([]const u8, "case", "Replay FILE:NUMBER with test-tokenizer or test-tree (one-based)");
+
+    // Editing HTML_TEST_CASE snapshots the entire environment in Zig 0.17.
+    // Don't carry a testingx filter or skip list into the next invocation.
+    b.graph.poisonCache();
 
     // The corpus tests read files under `test/` at run time. The guide's
     // examples run against the same public module as the corpora.
@@ -53,6 +59,9 @@ pub fn build(b: *std.Build) !void {
         run_tests.setCwd(b.path("."));
         if (case) |id| {
             run_tests.setEnvironmentVariable("HTML_TEST_CASE", id);
+            // A replay must run the selected case or report an error.
+            run_tests.removeEnvironmentVariable("TESTINGX_SKIP");
+            run_tests.removeEnvironmentVariable("TESTINGX_ALLOW_EMPTY_FILTER");
             run_tests.addArg("--filter=corpus$");
         } else {
             run_tests.removeEnvironmentVariable("HTML_TEST_CASE");
