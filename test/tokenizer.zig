@@ -10,8 +10,8 @@
 //! runner's working directory.
 
 const std = @import("std");
-const Writer = std.Io.Writer;
 const json = std.json;
+const stringify = json.Stringify.valueAlloc;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
@@ -66,20 +66,19 @@ const Stats = struct {
     reports: u32 = 0,
 };
 
-/// One run's output in a canonical form: a line per token, in the
-/// html5lib-tests JSON shape, and a line per parse error.
+/// One JSON line per token, with start tag attributes sorted by name,
+/// and one line per parse error.
 const Output = struct {
     tokens: []const []const u8,
     errors: []const []const u8,
 };
 
 test "the html5lib-tests tokenizer corpus" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
     var stats: Stats = .{};
     for (files) |file| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
         const path = try a.print("{s}/{s}", .{ corpus, file });
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
         const root = try json.parseFromSliceLeaky(json.Value, a, bytes, .{});
@@ -201,95 +200,35 @@ fn drain(
 
 fn flushText(a: Allocator, tokens: *std.ArrayList([]const u8), text: *std.ArrayList(u8)) !void {
     if (text.items.len == 0) return;
-    var out: Writer.Allocating = .init(a);
-    try out.writer.writeAll("[\"Character\",");
-    try writeString(&out.writer, text.items);
-    try out.writer.writeAll("]");
-    try tokens.append(a, out.written());
+    try tokens.append(a, try stringify(a, .{ "Character", text.items }, .{}));
     text.clearRetainingCapacity();
 }
 
 fn canonicalToken(a: Allocator, token: html.Token) ![]const u8 {
-    var out: Writer.Allocating = .init(a);
-    const w = &out.writer;
-    switch (token) {
-        .doctype => |d| {
-            try w.writeAll("[\"DOCTYPE\",");
-            try writeOptional(w, d.name);
-            try w.writeAll(",");
-            try writeOptional(w, d.public_id);
-            try w.writeAll(",");
-            try writeOptional(w, d.system_id);
-            try w.print(",{}]", .{!d.force_quirks});
-        },
-        .start_tag => |tag| {
-            var names: std.ArrayList([]const u8) = .empty;
-            var values: std.ArrayList([]const u8) = .empty;
-            for (tag.attributes) |attr| {
-                try names.append(a, attr.name);
-                try values.append(a, attr.value);
-            }
-            try writeTag(a, w, tag.name, names.items, values.items, tag.self_closing);
-        },
-        .end_tag => |tag| {
-            try w.writeAll("[\"EndTag\",");
-            try writeString(w, tag.name);
-            try w.writeAll("]");
-        },
-        .comment => |data| {
-            try w.writeAll("[\"Comment\",");
-            try writeString(w, data);
-            try w.writeAll("]");
-        },
-        .processing_instruction => |pi| {
-            try w.writeAll("[\"ProcessingInstruction\",");
-            try writeString(w, pi.target);
-            try w.writeAll(",");
-            try writeString(w, pi.data);
-            try w.writeAll("]");
-        },
+    return switch (token) {
+        .doctype => |d| stringify(a, .{ "DOCTYPE", d.name, d.public_id, d.system_id, !d.force_quirks }, .{}),
+        .start_tag => |t| canonicalStartTag(a, t.name, try a.dupe(Tokenizer.Attribute, t.attributes), t.self_closing),
+        .end_tag => |t| stringify(a, .{ "EndTag", t.name }, .{}),
+        .comment => |data| stringify(a, .{ "Comment", data }, .{}),
+        .processing_instruction => |pi| stringify(a, .{ "ProcessingInstruction", pi.target, pi.data }, .{}),
         .text, .eof => unreachable,
-    }
-    return out.written();
+    };
 }
 
-/// A start tag with its attributes sorted by name, so attribute order in
-/// the corpus's JSON objects does not matter.
-fn writeTag(
+/// The corpus stores attributes in unordered JSON objects. Use a sorted
+/// list for comparison so duplicate attributes would still be visible.
+fn canonicalStartTag(
     a: Allocator,
-    w: *Writer,
     name: []const u8,
-    names: []const []const u8,
-    values: []const []const u8,
+    attributes: []Tokenizer.Attribute,
     self_closing: bool,
-) !void {
-    const order = try a.alloc(usize, names.len);
-    for (order, 0..) |*o, i| o.* = i;
-    mem.sort(usize, order, names, struct {
-        fn lessThan(keys: []const []const u8, l: usize, r: usize) bool {
-            return mem.lessThan(u8, keys[l], keys[r]);
+) ![]const u8 {
+    mem.sort(Tokenizer.Attribute, attributes, {}, struct {
+        fn lessThan(_: void, l: Tokenizer.Attribute, r: Tokenizer.Attribute) bool {
+            return mem.lessThan(u8, l.name, r.name);
         }
     }.lessThan);
-    try w.writeAll("[\"StartTag\",");
-    try writeString(w, name);
-    try w.writeAll(",{");
-    for (order, 0..) |index, i| {
-        if (i != 0) try w.writeAll(",");
-        try writeString(w, names[index]);
-        try w.writeAll(":");
-        try writeString(w, values[index]);
-    }
-    try w.writeAll("}");
-    if (self_closing) try w.writeAll(",true");
-    try w.writeAll("]");
-}
-
-fn writeString(w: *Writer, s: []const u8) !void {
-    try json.Stringify.value(s, .{}, w);
-}
-
-fn writeOptional(w: *Writer, s: ?[]const u8) !void {
-    if (s) |v| try writeString(w, v) else try w.writeAll("null");
+    return stringify(a, .{ "StartTag", name, attributes, self_closing }, .{});
 }
 
 /// The expected tokens and errors of a case, in the same canonical form.
@@ -320,34 +259,25 @@ fn expectedOutput(a: Allocator, case: json.ObjectMap, double_escaped: bool) !Out
 }
 
 fn expectedToken(a: Allocator, kind: []const u8, parts: []const json.Value, double_escaped: bool) ![]const u8 {
-    var out: Writer.Allocating = .init(a);
-    const w = &out.writer;
     if (mem.eql(u8, kind, "StartTag")) {
-        const attributes = parts[2].object;
-        var names: std.ArrayList([]const u8) = .empty;
-        var values: std.ArrayList([]const u8) = .empty;
-        for (attributes.keys(), attributes.values()) |key, value| {
-            try names.append(a, (try decodeTestString(a, key, double_escaped)).?);
-            try values.append(a, (try decodeTestString(a, value.string, double_escaped)).?);
+        const object = parts[2].object;
+        const attributes = try a.alloc(Tokenizer.Attribute, object.count());
+        for (object.keys(), object.values(), attributes) |key, value, *attr| {
+            attr.* = .{
+                .name = (try decodeTestString(a, key, double_escaped)).?,
+                .value = (try decodeTestString(a, value.string, double_escaped)).?,
+            };
         }
         const self_closing = parts.len > 3 and parts[3].bool;
         const name = (try decodeTestString(a, parts[1].string, double_escaped)).?;
-        try writeTag(a, w, name, names.items, values.items, self_closing);
-        return out.written();
+        return canonicalStartTag(a, name, attributes, self_closing);
     }
-    try w.writeAll("[");
-    try writeString(w, kind);
-    for (parts[1..]) |part| {
-        try w.writeAll(",");
-        switch (part) {
-            .string => |s| try writeString(w, (try decodeTestString(a, s, double_escaped)).?),
-            .null => try w.writeAll("null"),
-            .bool => |b| try w.print("{}", .{b}),
-            else => return error.UnexpectedTokenShape,
-        }
+    if (!double_escaped) return stringify(a, parts, .{});
+    const decoded = try a.dupe(json.Value, parts);
+    for (decoded[1..]) |*part| {
+        if (part.* == .string) part.string = (try decodeTestString(a, part.string, true)).?;
     }
-    try w.writeAll("]");
-    return out.written();
+    return stringify(a, decoded, .{});
 }
 
 /// A corpus string as UTF-8. With `double_escaped`, `\uHHHH` sequences are
