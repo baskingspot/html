@@ -106,6 +106,12 @@ test "a described case does not hide the following cases" {
     try testing.expectEqual(null, cases.next());
 }
 
+test "WPT orders attribute names by UTF-16 code unit" {
+    // U+10000 starts with 0xD800, before U+E000 in UTF-16 but after it in UTF-8.
+    const expected = "| <b>\n|   x=\"d\"\n|   x\u{10000}=\"c\"\n|   x\u{10001}=\"b\"\n|   x\u{e000}=\"a\"";
+    try expectFragment("div", "<b x\u{e000}=a x\u{10001}=b x\u{10000}=c x=d>", expected);
+}
+
 test "ignored NULLs in table text leave no empty text node" {
     try expectFragment("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }
@@ -316,7 +322,7 @@ fn namespacePrefix(namespace: Document.Namespace) []const u8 {
 }
 
 fn dumpAttributes(a: Allocator, e: *const Document.Element, depth: u32, out: *ArrayList(u8)) !void {
-    const Named = struct { name: []const u8, value: []const u8 };
+    const Named = struct { name: []const u8, value: []const u8, key: []const u16 };
     const sorted = try a.alloc(Named, e.attributes.len);
     for (e.attributes, sorted) |attr, *named| {
         const prefix = switch (attr.namespace) {
@@ -325,11 +331,14 @@ fn dumpAttributes(a: Allocator, e: *const Document.Element, depth: u32, out: *Ar
             .xml => "xml ",
             .xmlns => "xmlns ",
         };
-        named.* = .{ .name = try a.print("{s}{s}", .{ prefix, attr.name }), .value = attr.value };
+        const name = try a.print("{s}{s}", .{ prefix, attr.name });
+        const key = try std.unicode.utf8ToUtf16LeAlloc(a, name);
+        for (key) |*unit| unit.* = mem.littleToNative(u16, unit.*);
+        named.* = .{ .name = name, .value = attr.value, .key = key };
     }
     mem.sort(Named, sorted, {}, struct {
         fn lessThan(_: void, x: Named, y: Named) bool {
-            return mem.lessThan(u8, x.name, y.name);
+            return mem.lessThan(u16, x.key, y.key);
         }
     }.lessThan);
     for (sorted) |named| {
