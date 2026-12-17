@@ -582,11 +582,15 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
             .noframes, .style => return self.rawText(t, .rawtext),
             .script => return self.rawText(t, .script_data),
             .template => {
-                try self.formatting.append(self.gpa, marker);
+                // Keep the marker and mode in step with the open element
+                // even if allocating the element fails.
+                try self.formatting.ensureUnusedCapacity(self.gpa, 1);
+                try self.template_modes.ensureUnusedCapacity(self.gpa, 1);
+                _ = try self.insertHtml(t);
+                self.formatting.appendAssumeCapacity(marker);
                 self.frameset_ok = .not_ok;
                 self.mode = .in_template;
-                try self.template_modes.append(self.gpa, .in_template);
-                _ = try self.insertHtml(t);
+                self.template_modes.appendAssumeCapacity(.in_template);
                 return .done;
             },
             .head => return .done,
@@ -600,7 +604,7 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
             },
             .body, .html, .br => {},
             .template => {
-                self.endTemplate();
+                _ = self.endTemplate();
                 return .done;
             },
             else => return .done,
@@ -612,13 +616,16 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
     return .reprocess;
 }
 
-fn endTemplate(self: *Parser) void {
-    if (!self.templateOnStack()) return;
-    while (self.isHtmlIn(self.current(), thoroughly_implied)) _ = self.open.pop();
+/// Close one open template, for `</template>` or EOF. The end tag's
+/// thoroughly implied end tags are a prefix of the same pops; only the
+/// tree construction parse error would distinguish them.
+fn endTemplate(self: *Parser) bool {
+    if (!self.templateOnStack()) return false;
     self.popUntil(.template);
     self.clearToMarker();
     _ = self.template_modes.pop();
     self.resetMode();
+    return true;
 }
 
 fn inHeadNoscript(self: *Parser, tok: *Token) Allocator.Error!Next {
@@ -670,9 +677,8 @@ fn afterHead(self: *Parser, tok: *Token) Allocator.Error!Next {
             },
             .base, .basefont, .bgsound, .link, .meta, .noframes, .script, .style, .template, .title => {
                 try self.open.append(self.gpa, self.head);
-                const next = try self.step(.in_head, tok);
-                self.removeOpen(self.head);
-                return next;
+                defer self.removeOpen(self.head);
+                return self.step(.in_head, tok);
             },
             .head => return .done,
             else => {},
@@ -695,7 +701,7 @@ fn inBody(self: *Parser, tok: *Token) Allocator.Error!Next {
     switch (tok.*) {
         .chars => |c| try self.inBodyChars(c),
         .comment, .processing_instruction, .doctype => _ = try self.commonToken(tok),
-        .eof => if (self.template_modes.items.len != 0) return self.step(.in_template, tok),
+        .eof => if (self.parsingTemplateContents()) return self.step(.in_template, tok),
         .start_tag => return self.inBodyStartTag(tok),
         .end_tag => return self.inBodyEndTag(tok),
     }
@@ -1226,9 +1232,10 @@ fn inTableStartTag(self: *Parser, tok: *Token, t: *TagToken) Allocator.Error!?Ne
             return .done;
         },
         .form => {
-            if (self.form != .none and !self.parsingTemplateContents()) return .done;
+            const in_template = self.parsingTemplateContents();
+            if (self.form != .none and !in_template) return .done;
             const form = try self.insertHtml(t);
-            if (!self.parsingTemplateContents()) self.form = form;
+            if (!in_template) self.form = form;
             _ = self.open.pop();
             return .done;
         },
@@ -1441,14 +1448,7 @@ fn inTemplate(self: *Parser, tok: *Token) Allocator.Error!Next {
             else => .in_body,
         },
         .end_tag => |t| return if (t.tag == .template) self.step(.in_head, tok) else .done,
-        .eof => {
-            if (!self.templateOnStack()) return .done;
-            self.popUntil(.template);
-            self.clearToMarker();
-            _ = self.template_modes.pop();
-            self.resetMode();
-            return .reprocess;
-        },
+        .eof => return if (self.endTemplate()) .reprocess else .done,
     };
     self.template_modes.items[self.template_modes.items.len - 1] = mode;
     self.mode = mode;
@@ -1692,16 +1692,14 @@ fn isSpecial(self: *const Parser, node: Node.Index) bool {
     };
 }
 
+/// Each open HTML template has one mode. A template fragment context
+/// has a mode too, but is not on the stack of open elements.
 fn templateOnStack(self: *const Parser) bool {
-    for (self.open.items) |node| {
-        if (self.isHtml(node, .template)) return true;
-    }
-    return false;
+    return self.template_modes.items.len > @intFromBool(self.contextIs(.template));
 }
 
-/// Which also holds in a fragment whose context is a `template`.
 fn parsingTemplateContents(self: *const Parser) bool {
-    return self.templateOnStack() or self.contextIs(.template);
+    return self.template_modes.items.len != 0;
 }
 
 /// The appropriate place for inserting a node, adjusted for the fragment
@@ -2082,11 +2080,6 @@ const block_tags = tagSet(&.{
 const block_end_tags = block_tags.unionWith(tagSet(&.{ .button, .listing, .pre, .select }));
 
 const implied_end_tags = tagSet(&.{ .dd, .dt, .li, .optgroup, .option, .p, .rb, .rp, .rt, .rtc });
-
-const thoroughly_implied = tagSet(&.{
-    .caption, .colgroup, .dd,  .dt,    .li, .optgroup, .option, .p,     .rb,
-    .rp,      .rt,       .rtc, .tbody, .td, .tfoot,    .th,     .thead, .tr,
-});
 
 const headings = tagSet(&.{ .h1, .h2, .h3, .h4, .h5, .h6 });
 const foster_targets = tagSet(&.{ .table, .tbody, .tfoot, .thead, .tr });

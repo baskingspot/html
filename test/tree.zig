@@ -188,6 +188,19 @@ test "ignored NULLs in table text leave no empty text node" {
     try expectFragment("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }
 
+test "a template fragment keeps its context after closing an inner template" {
+    try expectFragment("template", "</template><template><tr><td>first</template><form><form>last",
+        \\| <template>
+        \\|   content
+        \\|     <tr>
+        \\|       <td>
+        \\|         "first"
+        \\| <form>
+        \\|   <form>
+        \\|     "last"
+    );
+}
+
 test "only mixed table text reconstructs formatting and moves before the table" {
     const start = "<b><i></b><table>";
     const tree = "| <b>\n|   <i>\n";
