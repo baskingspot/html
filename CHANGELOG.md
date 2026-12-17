@@ -11,6 +11,6 @@ All notable changes to html are recorded here. The format follows
 
 ### Added
 
-- `parse`, `parseFragment`, and `Parser`: the HTML Living Standard's tree construction, streaming, building a `Document` without empty text nodes. Builds the expected tree for 1,963 of the 1,967 web-platform-tests tree construction cases; the other 4 expect `selectedcontent` cloning, which needs the DOM. `Parser.Context` fields no longer have defaults, so callers construct with `Context.init` instead of `.{}` or a partial literal.
+- `parse`, `parseFragment`, and `Parser` implement the HTML Living Standard's tree construction. They build the same `Document` without empty text nodes for any input split, including around CDATA in SVG and MathML. They build the expected tree for 1,963 of the 1,967 web-platform-tests tree construction cases; the other 4 expect `selectedcontent` cloning, which needs the DOM. `Parser.Context` fields no longer have defaults, so callers construct with `Context.init` instead of `.{}` or a partial literal.
 - `Document`: the parsed tree, with `node`, `element`, and `children` to walk it and `insertBefore`, `append`, and `remove` to change it. `Document.Attribute`, `Document.Node`, and `Document.Element` fields no longer have defaults, so callers construct with `Attribute.init`, `Node.init`, or `Element.init` instead of `.{}` or a partial literal.
 - `Tokenizer`: the HTML Living Standard's tokenizer, streaming, with every parse error code. Passes all 7,045 html5lib-tests tokenizer cases.

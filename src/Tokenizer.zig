@@ -24,7 +24,7 @@ const entities = @import("entities.zig");
 const Tokenizer = @This();
 
 /// One token, as the standard defines them. Character tokens arrive in runs,
-/// as `text`; two `text` tokens in a row are one run split by the input.
+/// as `text`; adjacent `text` tokens form one run.
 pub const Token = union(enum) {
     doctype: Doctype,
     start_tag: Tag,
@@ -274,7 +274,7 @@ const eof: u21 = 0x1F_FFFF;
 const replacement: u21 = 0xFFFD;
 
 /// The result of one state machine step.
-const Progress = enum { more, need_input };
+const Progress = enum { more, need_input, emit_text };
 
 /// The most parse errors one step can report: an input stream error, then a
 /// missing attribute value and the two end tag errors when it ends a tag.
@@ -433,7 +433,7 @@ pub fn next(self: *Tokenizer) Allocator.Error!?Token {
         if (self.options.errors == .collect) {
             try self.errors.ensureUnusedCapacity(self.gpa, max_errors_per_step);
         }
-        if (try self.step() == .need_input) break;
+        if (try self.step() != .more) break;
     }
     if (self.text.items.len != 0) {
         self.returned = .text;
@@ -1450,6 +1450,9 @@ fn markupDeclarationOpen(self: *Tokenizer) Allocator.Error!Progress {
     }
     const cdata = self.lookahead("[CDATA[", .sensitive) orelse return .need_input;
     if (cdata == .yes) {
+        // Processing the preceding text can change the adjusted current node.
+        // Let tree construction update the CDATA mode before we consume `[CDATA[`.
+        if (self.text.items.len != 0) return .emit_text;
         if (self.cdata == .foreign) {
             self.advanceAscii(7);
             self.state = .cdata_section;
