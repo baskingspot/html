@@ -68,6 +68,8 @@ Corpus failures print a replay command, for example `zig build test-tree -Dcase=
 
 `just test` replays the streaming seeds. `just fuzz` mutates them with Zig's fuzzer and checks that feeding one byte at a time preserves tokens, parse errors and trees. Use `just fuzz 100K` for a longer run.
 
+Use `just fuzz` when checking the exit status. Zig 0.17.1 can report a failing input and still exit successfully. The recipe checks the report and returns an error in that case.
+
 `just bench-compare` times this parser against Go's x/net/html and Rust's html5ever on a pinned corpus of real pages; `bench/README.md` has the method.
 
 ## License

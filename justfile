@@ -15,7 +15,21 @@ test:
 [doc("Fuzz whole and bytewise parsing with a bounded number of inputs")]
 [group("test")]
 fuzz BUDGET="10K":
-    zig build fuzz --fuzz="{{ BUDGET }}"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Zig 0.17.1 can print a successful build summary even after saving
+    # a crashing input. Check the diagnostics as testingx's fuzz-run does.
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    zig build fuzz --fuzz={{ quote(BUDGET) }} 2>&1 | tee "$log"
+    if grep -Eq 'failed with error\.|terminated with signal|input saved to ' "$log"; then
+        echo 'fuzz: Zig reported a failure but exited successfully' >&2
+        exit 1
+    fi
+    if ! grep -q '======= FUZZING REPORT =======' "$log"; then
+        echo 'fuzz: missing fuzzing report' >&2
+        exit 1
+    fi
 
 [doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, ast-grep (baskingspot-lint), zig fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]
