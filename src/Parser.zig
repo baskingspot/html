@@ -705,6 +705,11 @@ fn inBodyChars(self: *Parser, c: Chars) Allocator.Error!void {
 
 fn inBodyStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
     const t = &tok.start_tag;
+    if (t.tag == .p or block_tags.contains(t.tag)) {
+        self.closePInButtonScope();
+        _ = try self.insertHtml(t);
+        return .done;
+    }
     switch (t.tag) {
         .html => if (!self.templateOnStack()) try self.mergeAttributes(self.open.items[0], t.attributes),
         .base, .basefont, .bgsound, .link, .meta, .noframes, .script, .style, .template, .title => {
@@ -712,25 +717,13 @@ fn inBodyStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
         },
         .body => try self.bodyStartTag(t),
         .frameset => try self.framesetStartTag(t),
-        .address, .article, .aside, .blockquote, .center, .details, .dialog, .dir, .div, .dl => {
-            try self.closePInButtonScope();
-            _ = try self.insertHtml(t);
-        },
-        .fieldset, .figcaption, .figure, .footer, .header, .hgroup, .main, .menu, .nav, .ol, .p => {
-            try self.closePInButtonScope();
-            _ = try self.insertHtml(t);
-        },
-        .search, .section, .summary, .ul => {
-            try self.closePInButtonScope();
-            _ = try self.insertHtml(t);
-        },
         .h1, .h2, .h3, .h4, .h5, .h6 => {
-            try self.closePInButtonScope();
+            self.closePInButtonScope();
             if (self.isHtmlIn(self.current(), headings)) _ = self.open.pop();
             _ = try self.insertHtml(t);
         },
         .pre, .listing => {
-            try self.closePInButtonScope();
+            self.closePInButtonScope();
             _ = try self.insertHtml(t);
             self.skip = .newline;
             self.frameset_ok = .not_ok;
@@ -738,7 +731,7 @@ fn inBodyStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
         .form => try self.formStartTag(t),
         .li, .dd, .dt => try self.listItemStartTag(t),
         .plaintext => {
-            try self.closePInButtonScope();
+            self.closePInButtonScope();
             _ = try self.insertHtml(t);
             self.tokenizer.setState(.plaintext);
         },
@@ -771,7 +764,7 @@ fn inBodyLaterStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
     const t = &tok.start_tag;
     switch (t.tag) {
         .table => {
-            if (self.doc.mode != .quirks) try self.closePInButtonScope();
+            if (self.doc.mode != .quirks) self.closePInButtonScope();
             _ = try self.insertHtml(t);
             self.frameset_ok = .not_ok;
             self.mode = .in_table;
@@ -783,7 +776,7 @@ fn inBodyLaterStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             _ = self.open.pop();
         },
         .hr => {
-            try self.closePInButtonScope();
+            self.closePInButtonScope();
             if (self.hasInScope(.select, .default)) self.generateImpliedEndTags(null);
             _ = try self.insertHtml(t);
             _ = self.open.pop();
@@ -798,7 +791,7 @@ fn inBodyLaterStartTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             self.mode = .text;
         },
         .xmp => {
-            try self.closePInButtonScope();
+            self.closePInButtonScope();
             try self.reconstruct();
             self.frameset_ok = .not_ok;
             return self.rawText(t, .rawtext);
@@ -868,7 +861,7 @@ fn mergeAttributes(self: *Parser, node: Node.Index, attributes: []const Attribut
 fn formStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
     const in_template = self.parsingTemplateContents();
     if (self.form != .none and !in_template) return;
-    try self.closePInButtonScope();
+    self.closePInButtonScope();
     const form = try self.insertHtml(t);
     if (!in_template) self.form = form;
 }
@@ -892,7 +885,7 @@ fn listItemStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
         if (self.isSpecial(node) and !self.isHtml(node, .address) and
             !self.isHtml(node, .div) and !self.isHtml(node, .p)) break;
     }
-    try self.closePInButtonScope();
+    self.closePInButtonScope();
     _ = try self.insertHtml(t);
 }
 
@@ -973,6 +966,12 @@ fn selectStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
 
 fn inBodyEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
     const t = &tok.end_tag;
+    if (block_end_tags.contains(t.tag)) {
+        if (!self.hasInScope(t.tag, .default)) return .done;
+        self.generateImpliedEndTags(null);
+        self.popUntil(t.tag);
+        return .done;
+    }
     switch (t.tag) {
         .template => return self.step(.in_head, tok),
         .body, .html => {
@@ -980,13 +979,6 @@ fn inBodyEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             self.mode = .after_body;
             if (t.tag == .html) return .reprocess;
         },
-        .address, .article, .aside, .blockquote, .button, .center, .details, .dialog, .dir, .div => {
-            self.closeBlock(t.tag);
-        },
-        .dl, .fieldset, .figcaption, .figure, .footer, .header, .hgroup, .listing, .main, .menu => {
-            self.closeBlock(t.tag);
-        },
-        .nav, .ol, .pre, .search, .section, .select, .summary, .ul => self.closeBlock(t.tag),
         .form => self.formEndTag(),
         .p => {
             if (!self.hasInScope(.p, .button)) {
@@ -1021,12 +1013,6 @@ fn inBodyEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
         else => self.anyOtherEndTag(t),
     }
     return .done;
-}
-
-fn closeBlock(self: *Parser, tag: Tag) void {
-    if (!self.hasInScope(tag, .default)) return;
-    self.generateImpliedEndTags(null);
-    self.popUntil(tag);
 }
 
 fn formEndTag(self: *Parser) void {
@@ -1893,7 +1879,7 @@ fn closeP(self: *Parser) void {
     self.popUntil(.p);
 }
 
-fn closePInButtonScope(self: *Parser) Allocator.Error!void {
+fn closePInButtonScope(self: *Parser) void {
     if (self.hasInScope(.p, .button)) self.closeP();
 }
 
@@ -1916,6 +1902,10 @@ fn hasInScope(self: *const Parser, tag: Tag, scope: Scope) bool {
         const node = self.open.items[i];
         if (self.isHtml(node, tag)) return true;
         if (self.isScopeBoundary(node, scope)) return false;
+        // Each of these start tags closed any p in its button scope before
+        // it went on the stack. Every button-scope boundary is special,
+        // so adoption cannot remove a boundary from below the block.
+        if (tag == .p and scope == .button and self.isHtmlIn(node, block_tags)) return false;
     }
     return false;
 }
@@ -2064,6 +2054,15 @@ const special_html = tagSet(&.{
 const default_scope = tagSet(&.{
     .applet, .caption, .html, .table, .td, .th, .marquee, .object, .select, .template,
 });
+
+/// The tags common to the two "address" rules in "in body". The start
+/// tag rule also includes p; the end tag rule adds four other tags.
+const block_tags = tagSet(&.{
+    .address, .article, .aside,    .blockquote, .center, .details, .dialog,  .dir,
+    .div,     .dl,      .fieldset, .figcaption, .figure, .footer,  .header,  .hgroup,
+    .main,    .menu,    .nav,      .ol,         .search, .section, .summary, .ul,
+});
+const block_end_tags = block_tags.unionWith(tagSet(&.{ .button, .listing, .pre, .select }));
 
 const implied_end_tags = tagSet(&.{ .dd, .dt, .li, .optgroup, .option, .p, .rb, .rp, .rt, .rtc });
 

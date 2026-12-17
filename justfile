@@ -78,7 +78,6 @@ bench-corpus:
     grep -v '^#' bench/corpus/sources.tsv | while IFS=$'\t' read -r name url; do
         [ -f "bench/corpus-gen/$name" ] || curl -sSfL --compressed -o "bench/corpus-gen/$name" "$url"
     done
-    # Ten thousand nested elements: every start tag's scope checks walk them.
     printf '<div>%.0s' $(seq 10000) > bench/corpus-gen/nested-divs.html
     cd bench/corpus-gen && sha256sum --quiet --check ../corpus/SHA256SUMS
 

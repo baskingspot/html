@@ -118,6 +118,23 @@ test "WPT orders attribute names by UTF-16 code unit" {
     try expectFragment("div", "<b x\u{e000}=a x\u{10001}=b x\u{10000}=c x=d>", expected);
 }
 
+test "a block closes a paragraph through a span but not through a button" {
+    // </p> inside the button implies an empty p. The outer p is still open.
+    try expectFragment("div", "<p>a<button><section></p>b</section></button>c<span><dialog>d</dialog>e",
+        \\| <p>
+        \\|   "a"
+        \\|   <button>
+        \\|     <section>
+        \\|       <p>
+        \\|       "b"
+        \\|   "c"
+        \\|   <span>
+        \\| <dialog>
+        \\|   "d"
+        \\| "e"
+    );
+}
+
 test "ignored NULLs in table text leave no empty text node" {
     try expectFragment("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }

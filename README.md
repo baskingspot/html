@@ -30,7 +30,7 @@ Not implemented:
 - Encoding sniffing. Input is UTF-8; a byte order mark is an ordinary character.
 - Serializing a tree back to HTML.
 - Tree construction parse errors. The tokenizer reports its own.
-- A depth limit. Scope checks walk the open elements, as the standard defines them, so pathologically deep input such as 40,000 nested `<div>`s takes seconds.
+- A depth limit. Some scope checks still walk the entire stack of open elements, so deeply nested input can take quadratic time.
 - What only a browser needs: scripts, custom elements, declarative shadow roots, the sanitizer, form association, and the `selectedcontent` cloning that §4.10 asks of the parser.
 
 ## Install

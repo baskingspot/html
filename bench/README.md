@@ -35,7 +35,7 @@ x/net/html refuses documents nested deeper than 512 elements. The check accepts 
 | `mdn-elements`   | 224 KiB  | an MDN reference page: prose, lists, many comments                     |
 | `wikipedia-html` | 497 KiB  | a Wikipedia article: prose, tables, references                         |
 | `whatwg-spec`    | 14.8 MiB | the HTML standard on one page: long prose, about 333,000 elements      |
-| `nested-divs`    | 49 KiB   | generated: 10,000 nested `div` elements, which every scope check walks |
+| `nested-divs`    | 49 KiB   | generated: 10,000 nested `div` elements to test paragraph scope lookup |
 
 ## Method
 
