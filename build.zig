@@ -23,22 +23,25 @@ pub fn build(b: *std.Build) !void {
         .mode = .simple,
     };
     const test_step = b.step("test", "Run all five test suites");
-    const case = b.option([]const u8, "case", "Replay FILE:NUMBER with test-tokenizer or test-tree (one-based)");
-    const invalid = b.addFail("Use -Dcase with test-tokenizer or test-tree");
-    if (case != null) test_step.dependOn(&invalid.step);
-
-    const mod_tests = b.addTest(.{ .root_module = mod, .test_runner = runner });
     const unit = b.step("test-unit", "Run the module's unit tests");
-    unit.dependOn(if (case == null) &b.addRunArtifact(mod_tests).step else &invalid.step);
-    if (case == null) test_step.dependOn(unit);
+    const tokenizer = b.step("test-tokenizer", "Run the tokenizer tests");
+    const tree = b.step("test-tree", "Run the tree tests");
+    const examples = b.step("test-examples", "Run the examples tests");
+    const stream = b.step("test-stream", "Replay the streaming seeds");
+    const fuzz = b.step("fuzz", "Fuzz the streaming tokenizer and parser with --fuzz=N");
+    const bench = b.step("bench", "Run the parse benchmarks (ReleaseFast); the numbers are not claims");
+    const bench_install = b.step("bench-install", "Install the parse benchmark driver (zig-out/bin/parse-zig)");
+    const case = b.option([]const u8, "case", "Replay FILE:NUMBER with test-tokenizer or test-tree (one-based)");
 
     // The corpus tests read files under `test/` at run time. The guide's
     // examples run against the same public module as the corpora.
-    inline for (.{ "tokenizer", "tree", "examples" }) |name| {
-        const examples = comptime std.mem.eql(u8, name, "examples");
-        const step = b.step("test-" ++ name, "Run the " ++ name ++ " tests");
-        if (case == null) test_step.dependOn(step);
-        const path = if (examples) "docs/examples/root.zig" else "test/" ++ name ++ ".zig";
+    for ([_]struct { *std.Build.Step, []const u8 }{
+        .{ tokenizer, "test/tokenizer.zig" },
+        .{ tree, "test/tree.zig" },
+        .{ examples, "docs/examples/root.zig" },
+    }) |suite| {
+        const step, const path = suite;
+        if (case != null and step == examples) continue;
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,
@@ -49,18 +52,25 @@ pub fn build(b: *std.Build) !void {
         const run_tests = b.addRunArtifact(tests);
         run_tests.setCwd(b.path("."));
         if (case) |id| {
-            if (examples) {
-                step.dependOn(&invalid.step);
-            } else {
-                run_tests.setEnvironmentVariable("HTML_TEST_CASE", id);
-                run_tests.addArg("--filter=corpus$");
-                step.dependOn(&run_tests.step);
-            }
+            run_tests.setEnvironmentVariable("HTML_TEST_CASE", id);
+            run_tests.addArg("--filter=corpus$");
         } else {
             run_tests.removeEnvironmentVariable("HTML_TEST_CASE");
-            step.dependOn(&run_tests.step);
         }
+        step.dependOn(&run_tests.step);
     }
+
+    if (case != null) {
+        const invalid = b.addFail("Use -Dcase with test-tokenizer or test-tree");
+        for (b.top_level_steps.values()) |top| {
+            if (&top.step != tokenizer and &top.step != tree) top.step.dependOn(&invalid.step);
+        }
+        return;
+    }
+
+    for ([_]*std.Build.Step{ unit, tokenizer, tree, examples, stream }) |step| test_step.dependOn(step);
+    const mod_tests = b.addTest(.{ .root_module = mod, .test_runner = runner });
+    unit.dependOn(&b.addRunArtifact(mod_tests).step);
 
     // testingx replays the seeds. Mutation needs the built-in runner and
     // LLVM coverage, so only the opt-in fuzz step uses them.
@@ -74,12 +84,9 @@ pub fn build(b: *std.Build) !void {
         },
     });
     const replay = b.addTest(.{ .root_module = stream_mod, .test_runner = runner });
-    const stream = b.step("test-stream", "Replay the streaming seeds");
-    stream.dependOn(if (case == null) &b.addRunArtifact(replay).step else &invalid.step);
-    if (case == null) test_step.dependOn(stream);
-    const fuzz = b.addTest(.{ .root_module = stream_mod, .use_llvm = true });
-    b.step("fuzz", "Fuzz the streaming tokenizer and parser with --fuzz=N")
-        .dependOn(&b.addRunArtifact(fuzz).step);
+    stream.dependOn(&b.addRunArtifact(replay).step);
+    const mutation = b.addTest(.{ .root_module = stream_mod, .use_llvm = true });
+    fuzz.dependOn(&b.addRunArtifact(mutation).step);
 
     // The Zig arm of the parse benchmarks (bench/README.md). It is always
     // ReleaseFast, and it reads `bench/corpus-gen` from the build root.
@@ -102,8 +109,6 @@ pub fn build(b: *std.Build) !void {
     const run_bench = b.addRunArtifact(bench_exe);
     run_bench.setCwd(b.path("."));
     run_bench.addPassthruArgs();
-    b.step("bench", "Run the parse benchmarks (ReleaseFast); the numbers are not claims")
-        .dependOn(&run_bench.step);
-    b.step("bench-install", "Install the parse benchmark driver (zig-out/bin/parse-zig)")
-        .dependOn(&b.addInstallArtifact(bench_exe, .{}).step);
+    bench.dependOn(&run_bench.step);
+    bench_install.dependOn(&b.addInstallArtifact(bench_exe, .{}).step);
 }
