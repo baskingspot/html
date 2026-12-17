@@ -7,11 +7,16 @@ markdown := "README.md AGENTS.md CHANGELOG.md THIRD_PARTY.md bench/README.md doc
 default:
     @just --list
 
-[doc("Unit tests and the html5lib-tests corpus, in Debug and ReleaseSafe")]
+[doc("Unit tests, conformance corpora and streaming seeds, in Debug and ReleaseSafe")]
 [group("test")]
 test:
     zig build test --summary all
     zig build test -Doptimize=ReleaseSafe --summary all
+
+[doc("Fuzz whole and bytewise parsing with a bounded number of inputs")]
+[group("test")]
+fuzz BUDGET="10K":
+    zig build fuzz --fuzz="{{ BUDGET }}"
 
 [doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, ast-grep (baskingspot-lint), zig fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]

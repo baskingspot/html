@@ -28,32 +28,37 @@ pub fn build(b: *std.Build) !void {
     const run_mod_tests = b.addRunArtifact(mod_tests);
     test_step.dependOn(&run_mod_tests.step);
 
-    // The corpus tests read their corpora under `test/` at run time, so the
-    // runner's working directory is the build root.
-    for ([_][]const u8{ "test/tokenizer.zig", "test/tree.zig" }) |path| {
-        const corpus_mod = b.createModule(.{
+    // The corpus tests read files under `test/` at run time. The guide's
+    // examples run against the same public module as the corpora.
+    for ([_][]const u8{ "test/tokenizer.zig", "test/tree.zig", "docs/examples/root.zig" }) |path| {
+        const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,
             .optimize = optimize,
             .imports = &.{.{ .name = "html", .module = mod }},
         });
-        const corpus_tests = b.addTest(.{ .root_module = corpus_mod, .test_runner = runner });
-        const run_corpus_tests = b.addRunArtifact(corpus_tests);
-        run_corpus_tests.setCwd(b.path("."));
-        test_step.dependOn(&run_corpus_tests.step);
+        const tests = b.addTest(.{ .root_module = test_mod, .test_runner = runner });
+        const run_tests = b.addRunArtifact(tests);
+        run_tests.setCwd(b.path("."));
+        test_step.dependOn(&run_tests.step);
     }
 
-    // The guide's examples, compiled and run so the page cannot show code that
-    // does not build.
-    const example_mod = b.createModule(.{
-        .root_source_file = b.path("docs/examples/root.zig"),
+    // testingx replays the seeds. Mutation needs the built-in runner and
+    // LLVM coverage, so only the opt-in fuzz step uses them.
+    const stream_mod = b.createModule(.{
+        .root_source_file = b.path("test/stream.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "html", .module = mod }},
+        .imports = &.{
+            .{ .name = "html", .module = mod },
+            .{ .name = "testingx", .module = testingx.module("testingx") },
+        },
     });
-    const example_tests = b.addTest(.{ .root_module = example_mod, .test_runner = runner });
-    const run_example_tests = b.addRunArtifact(example_tests);
-    test_step.dependOn(&run_example_tests.step);
+    const replay = b.addTest(.{ .root_module = stream_mod, .test_runner = runner });
+    test_step.dependOn(&b.addRunArtifact(replay).step);
+    const fuzz = b.addTest(.{ .root_module = stream_mod, .use_llvm = true });
+    b.step("fuzz", "Fuzz the streaming tokenizer and parser with --fuzz=N")
+        .dependOn(&b.addRunArtifact(fuzz).step);
 
     // The Zig arm of the parse benchmarks (bench/README.md). It is always
     // ReleaseFast, and it reads `bench/corpus-gen` from the build root.

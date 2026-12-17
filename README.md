@@ -62,6 +62,8 @@ just ci
 
 Direnv loads the dev shell from `.envrc`, which provides the toolchain and the site tools. `just` lists the recipes, and `just ci` runs what CI runs: the tests, lint, and the site build. `just guide` serves the guide with live reload, and `just doc` builds the whole site into `zig-out/site/html/`.
 
+`just test` replays the streaming seeds. `just fuzz` mutates them with Zig's fuzzer and checks that feeding one byte at a time preserves tokens, parse errors and trees. Use `just fuzz 100K` for a longer run.
+
 `just bench-compare` times this parser against Go's x/net/html and Rust's html5ever on a pinned corpus of real pages; `bench/README.md` has the method.
 
 ## License
