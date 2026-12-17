@@ -162,6 +162,28 @@ test "WPT orders attribute names by UTF-16 code unit" {
     try expectTree("div", "<b x\u{e000}=a x\u{10001}=b x\u{10000}=c x=d>", expected);
 }
 
+test "the DOCTYPE sets the document mode even when the trees look alike" {
+    // WPT's tree format does not distinguish limited quirks from no quirks.
+    const html4 = "<!doctype html public '-//W3C//DTD HTML 4.01 Transitional//EN'";
+    for ([_]struct { []const u8, Document.Mode }{
+        .{ "", .quirks },
+        .{ "<!doctype html>", .no_quirks },
+        .{ "<!doctype html bogus>", .quirks },
+        .{ "<!doctype html public 'HtMl'>", .quirks },
+        .{ "<!doctype html public 'HtMl5'>", .no_quirks },
+        .{ html4 ++ ">", .quirks },
+        .{ html4 ++ " ''>", .quirks },
+        .{ html4 ++ " 'loose.dtd'>", .limited_quirks },
+        .{ "<!doctype html public '-//W3C//DTD XHTML 1.0 Frameset//EN'>", .limited_quirks },
+    }) |case| {
+        const input, const mode = case;
+        errdefer std.debug.print("input: {s}\n", .{input});
+        var doc = try parseBoth(input, null, .{});
+        defer doc.deinit();
+        try testing.expectEqual(mode, doc.mode);
+    }
+}
+
 test "a block closes a paragraph through a span but not through a button" {
     // </p> inside the button implies an empty p. The outer p is still open.
     try expectTree("div", "<p>a<button><section></p>b</section></button>c<span><dialog>d</dialog>e",

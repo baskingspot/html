@@ -57,6 +57,7 @@ fn checkTokens(_: void, input: []const u8) !void {
 test "splitting the input preserves documents and fragments" {
     try testingx.fuzzBytes({}, 1024, checkTrees, .{ .corpus = &.{
         "<b><i></b>x<![CDATA[y]]>",
+        "<!DOCTYPE html><p>One<table><tr><td>Two</table><svg><circle/></svg>",
         "<!doctype html><table> \x00a b<tr><td><b><p>a</b>b</table>",
         "<template><svg viewBox='0 0'><foreignObject><textarea>\r\n&amp;",
         "<svg><?start name='a'>old<?end></svg><template for=a><g><![CDATA[<p>]]></template>",

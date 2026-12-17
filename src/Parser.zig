@@ -2306,22 +2306,3 @@ test "stray html and body tags append only missing attributes in order" {
         .init("id", "a"), .init("lang", "fr"), .init("z", "1"), .init("a", "2"),
     }), doc.element(body).?.attributes);
 }
-
-test "the input may be split anywhere" {
-    const input = "<!DOCTYPE html><p>One<table><tr><td>Two</table><svg><circle/></svg>";
-    var whole = try parse(testing.allocator, input, .{});
-    defer whole.deinit();
-
-    var p: Parser = try .init(testing.allocator, .{});
-    defer p.deinit();
-    for (0..input.len) |i| try p.feed(input[i .. i + 1]);
-    var split = try p.finish();
-    defer split.deinit();
-
-    try testing.expectEqual(whole.nodes.items.len, split.nodes.items.len);
-    for (whole.nodes.items, split.nodes.items) |a, b| {
-        try testing.expectEqual(a.parent, b.parent);
-        try testing.expectEqual(a.next_sibling, b.next_sibling);
-        try testing.expectEqual(std.meta.activeTag(a.data), std.meta.activeTag(b.data));
-    }
-}
