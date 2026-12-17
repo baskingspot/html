@@ -5,8 +5,8 @@
 - `nodes`: one `ArrayList(Node)` on the gpa. Nodes link by `Node.Index`
   (`u32`), so the array grows and moves without pointers to fix up.
 - `arena`: an `ArenaAllocator` on the gpa holding every string the tree keeps:
-  `.other` element names, attribute arrays and their strings (one allocation
-  per element), comments, doctype fields, processing instructions, and text.
+  `.other` element names, attribute arrays and their strings, comments,
+  doctype fields, processing instructions, and text.
   Names of known tags point at the static `@tagName(tag)` and take nothing.
 
 `Document.deinit` frees both. `parse` returns the document by value, so the
@@ -28,6 +28,16 @@ tree:
   is cleared with `clearRetainingCapacity` per token, so allocation stops once
   they are warm. A token's slices borrow them until the next `next`.
   `feed` copies the caller's bytes and slides the unconsumed tail to the front.
+
+## Attributes
+
+An element starts with an exact-size slice and one allocation for all its
+attribute strings. Formatting clones share both. Only `html` and `body` can
+gain attributes later, from stray start tags. The first time a tag adds an
+attribute, `mergeAttributes` moves that element's slice into a growing list
+in the document arena. The parser keeps the two lists' capacities so the
+next merge can append instead of copying the slice again. No other node
+needs the space for a capacity. See `results/attribute-merge-20261217.md`.
 
 ## Text
 

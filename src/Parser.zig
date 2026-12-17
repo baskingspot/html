@@ -137,6 +137,10 @@ skip: Skip,
 run: Run,
 /// The current tag token's attributes, which the rules adjust in place.
 attributes: ArrayList(Attribute),
+/// Only these two elements can gain attributes after insertion. Keep the
+/// growing lists in the document arena, like text, and expose their slices.
+html_attributes: ArrayList(Attribute),
+body_attributes: ArrayList(Attribute),
 /// The pending table character tokens.
 pending: ArrayList(u8),
 
@@ -195,6 +199,8 @@ fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment })
         .skip = .none,
         .run = .parsing,
         .attributes = .empty,
+        .html_attributes = .empty,
+        .body_attributes = .empty,
         .pending = .empty,
     };
 }
@@ -845,16 +851,27 @@ fn framesetStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
     self.mode = .in_frameset;
 }
 
-/// Add the attributes `element` lacks, for a stray `<html>` or `<body>`.
-fn mergeAttributes(self: *Parser, node: Node.Index, attributes: []const Attribute) Allocator.Error!void {
+/// Add the attributes `node` lacks, for a stray `<html>` or `<body>`.
+fn mergeAttributes(self: *Parser, node: Node.Index, attributes: []Attribute) Allocator.Error!void {
     const e = &self.doc.nodeMut(node).data.element;
-    var merged: ArrayList(Attribute) = .empty;
-    const arena = self.doc.arena.allocator();
-    try merged.appendSlice(arena, e.attributes);
+    // The tokenizer already removed duplicates within this tag. Collect
+    // the additions in the token's scratch before growing the element.
+    var count: usize = 0;
     for (attributes) |a| {
         if (e.attribute(a.name) != null) continue;
-        try merged.append(arena, .init(try self.doc.dupe(a.name), try self.doc.dupe(a.value)));
+        attributes[count] = .init(try self.doc.dupe(a.name), try self.doc.dupe(a.value));
+        count += 1;
     }
+    if (count == 0) return;
+
+    const merged = switch (e.tag) {
+        .html => &self.html_attributes,
+        .body => &self.body_attributes,
+        else => unreachable,
+    };
+    const arena = self.doc.arena.allocator();
+    if (merged.items.len == 0) try merged.appendSlice(arena, e.attributes);
+    try merged.appendSlice(arena, attributes[0..count]);
     e.attributes = merged.items;
 }
 
@@ -2284,6 +2301,28 @@ const html401_public_prefixes = [_][]const u8{
     "-//w3c//dtd html 4.01 frameset//",
     "-//w3c//dtd html 4.01 transitional//",
 };
+
+test "stray html and body tags append only missing attributes in order" {
+    var doc = blk: {
+        var p = try init(testing.allocator, .{});
+        defer p.deinit();
+        try p.feed("<html lang=en><body id=a><html dir=rtl><body lang=fr>");
+        const capacity = p.doc.arena.queryCapacity();
+        for (0..32) |_| try p.feed("<html LANG=es><body id=b><html><body>");
+        try testing.expectEqual(capacity, p.doc.arena.queryCapacity());
+        try p.feed("<body lang=nl z=1 a=2><html class='a&amp;b' dir=ltr>");
+        break :blk try p.finish();
+    };
+    defer doc.deinit();
+    const html = doc.node(.root).first_child;
+    const body = doc.node(html).last_child;
+    try testing.expectEqualDeep(@as([]const Attribute, &.{
+        .init("lang", "en"), .init("dir", "rtl"), .init("class", "a&b"),
+    }), doc.element(html).?.attributes);
+    try testing.expectEqualDeep(@as([]const Attribute, &.{
+        .init("id", "a"), .init("lang", "fr"), .init("z", "1"), .init("a", "2"),
+    }), doc.element(body).?.attributes);
+}
 
 test "the input may be split anywhere" {
     const input = "<!DOCTYPE html><p>One<table><tr><td>Two</table><svg><circle/></svg>";
