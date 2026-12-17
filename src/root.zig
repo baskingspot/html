@@ -9,20 +9,18 @@
 const std = @import("std");
 const testing = std.testing;
 
+/// A parsed document or fragment.
+pub const Document = @import("Document.zig");
+pub const Node = Document.Node;
 /// The HTML parser: tree construction, §13.2.6 of the standard.
 pub const Parser = @import("Parser.zig");
 pub const parse = Parser.parse;
 pub const parseFragment = Parser.parseFragment;
-
-/// A parsed document or fragment.
-pub const Document = @import("Document.zig");
-pub const Node = Document.Node;
-
 /// The HTML tokenizer, §13.2.5 of the standard.
 pub const Tokenizer = @import("Tokenizer.zig");
-pub const Token = Tokenizer.Token;
-pub const ParseError = Tokenizer.ParseError;
 pub const ErrorCode = Tokenizer.ErrorCode;
+pub const ParseError = Tokenizer.ParseError;
+pub const Token = Tokenizer.Token;
 
 test {
     testing.refAllDecls(@This());

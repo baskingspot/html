@@ -44,7 +44,7 @@ const html = b.dependency("html", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("html", html.module("html"));
 ```
 
-html builds with Zig 0.16 only.
+html requires Zig 0.17.1 or later in the 0.17 series.
 
 ## Documentation
 

@@ -11,13 +11,13 @@
 //! character. CR and CRLF become LF before the state machine sees them.
 
 const std = @import("std");
+const ArrayList = std.ArrayList;
 const ascii = std.ascii;
 const assert = std.debug.assert;
 const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 const unicode = std.unicode;
-const Allocator = mem.Allocator;
-const ArrayList = std.ArrayList;
 
 const entities = @import("entities.zig");
 
@@ -355,7 +355,7 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .doctype_name = .empty,
         .doctype_public_id = .empty,
         .doctype_system_id = .empty,
-        .doctype_present = .initEmpty(),
+        .doctype_present = .{},
         .force_quirks = false,
         .pi_target = .empty,
         .pi_data = .empty,
@@ -681,7 +681,7 @@ fn newDoctype(self: *Tokenizer) void {
     self.doctype_name.clearRetainingCapacity();
     self.doctype_public_id.clearRetainingCapacity();
     self.doctype_system_id.clearRetainingCapacity();
-    self.doctype_present = .initEmpty();
+    self.doctype_present = .{};
     self.force_quirks = false;
 }
 

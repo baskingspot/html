@@ -13,10 +13,10 @@
 //! runner's working directory.
 
 const std = @import("std");
-const mem = std.mem;
-const testing = std.testing;
-const Allocator = mem.Allocator;
 const ArrayList = std.ArrayList;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const testing = std.testing;
 
 const html = @import("html");
 const Document = html.Document;
@@ -81,7 +81,7 @@ test "the web-platform-tests tree construction corpus" {
 
     var stats: Stats = .{};
     for (try datFiles(a)) |file| {
-        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ corpus, file });
+        const path = try a.print("{s}/{s}", .{ corpus, file });
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
         var cases: Cases = .{ .rest = bytes };
         while (cases.next()) |case| try runCase(a, file, case, &stats);
@@ -286,7 +286,7 @@ fn dumpAttributes(a: Allocator, e: *const Document.Element, depth: u32, out: *Ar
             .xml => "xml ",
             .xmlns => "xmlns ",
         };
-        named.* = .{ .name = try std.fmt.allocPrint(a, "{s}{s}", .{ prefix, attr.name }), .value = attr.value };
+        named.* = .{ .name = try a.print("{s}{s}", .{ prefix, attr.name }), .value = attr.value };
     }
     mem.sort(Named, sorted, {}, struct {
         fn lessThan(_: void, x: Named, y: Named) bool {

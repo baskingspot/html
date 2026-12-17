@@ -11,9 +11,9 @@
 //! draws from an arena that never frees, which would hide that cost.
 
 const std = @import("std");
+const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Io = std.Io;
 
 const html = @import("html");
 const testingx = @import("testingx");

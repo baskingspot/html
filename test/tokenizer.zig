@@ -10,12 +10,12 @@
 //! runner's working directory.
 
 const std = @import("std");
+const Writer = std.Io.Writer;
 const json = std.json;
 const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 const unicode = std.unicode;
-const Allocator = mem.Allocator;
-const Writer = std.Io.Writer;
 
 const html = @import("html");
 const Tokenizer = html.Tokenizer;
@@ -80,7 +80,7 @@ test "the html5lib-tests tokenizer corpus" {
 
     var stats: Stats = .{};
     for (files) |file| {
-        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ corpus, file });
+        const path = try a.print("{s}/{s}", .{ corpus, file });
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
         const root = try json.parseFromSliceLeaky(json.Value, a, bytes, .{});
         for (root.object.get("tests").?.array.items) |case| {
@@ -171,7 +171,7 @@ fn tokenize(
     for (tokenizer.errors.items) |err| {
         const code = try a.dupe(u8, @tagName(err.code));
         mem.replaceScalar(u8, code, '_', '-');
-        try errors.append(a, try std.fmt.allocPrint(a, "{s} {d}:{d}", .{ code, err.line, err.column }));
+        try errors.append(a, try a.print("{s} {d}:{d}", .{ code, err.line, err.column }));
     }
     return .{ .tokens = tokens.items, .errors = errors.items };
 }
@@ -312,7 +312,7 @@ fn expectedOutput(a: Allocator, case: json.ObjectMap, double_escaped: bool) !Out
     var errors: std.ArrayList([]const u8) = .empty;
     if (case.get("errors")) |list| for (list.array.items) |err| {
         const o = err.object;
-        try errors.append(a, try std.fmt.allocPrint(a, "{s} {d}:{d}", .{
+        try errors.append(a, try a.print("{s} {d}:{d}", .{
             o.get("code").?.string, o.get("line").?.integer, o.get("col").?.integer,
         }));
     };

@@ -10,21 +10,21 @@
 //! elements, declarative shadow roots, the sanitizer, and form association.
 
 const std = @import("std");
+const ArrayList = std.ArrayList;
 const ascii = std.ascii;
 const assert = std.debug.assert;
-const mem = std.mem;
-const testing = std.testing;
-const Allocator = mem.Allocator;
-const ArrayList = std.ArrayList;
 const EnumSet = std.EnumSet;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const testing = std.testing;
 
 const Document = @import("Document.zig");
-const Tokenizer = @import("Tokenizer.zig");
 const Attribute = Document.Attribute;
 const Element = Document.Element;
 const Namespace = Document.Namespace;
 const Node = Document.Node;
 const Tag = Document.Tag;
+const Tokenizer = @import("Tokenizer.zig");
 
 const Parser = @This();
 
@@ -1777,7 +1777,7 @@ fn createElement(
         };
         bytes = bytes[a.name.len + a.value.len ..];
     }
-    var element = Element.init(
+    var element: Element = .init(
         namespace,
         if (tag == .other) try self.doc.dupe(name) else @tagName(tag),
         tag,

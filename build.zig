@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub fn build(b: *std.Build) void {
+pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
     // Every step below needs testingx, which is lazy so a consumer never
     // fetches it. On the first configure pass it is not fetched yet, and the
     // build runner fetches it and reruns this script.
-    const testingx = b.lazyDependency("testingx", .{ .target = target }) orelse return;
+    const testingx = try b.dependencyLazy("testingx", .{ .target = target });
     const runner: std.Build.Step.Compile.TestRunner = .{
         .path = testingx.path("src/runner.zig"),
         .mode = .simple,
@@ -26,7 +26,6 @@ pub fn build(b: *std.Build) void {
 
     const mod_tests = b.addTest(.{ .root_module = mod, .test_runner = runner });
     const run_mod_tests = b.addRunArtifact(mod_tests);
-    run_mod_tests.addArg(b.fmt("--seed=0x{x}", .{b.graph.random_seed}));
     test_step.dependOn(&run_mod_tests.step);
 
     // The corpus tests read their corpora under `test/` at run time, so the
@@ -41,7 +40,6 @@ pub fn build(b: *std.Build) void {
         const corpus_tests = b.addTest(.{ .root_module = corpus_mod, .test_runner = runner });
         const run_corpus_tests = b.addRunArtifact(corpus_tests);
         run_corpus_tests.setCwd(b.path("."));
-        run_corpus_tests.addArg(b.fmt("--seed=0x{x}", .{b.graph.random_seed}));
         test_step.dependOn(&run_corpus_tests.step);
     }
 
@@ -55,7 +53,6 @@ pub fn build(b: *std.Build) void {
     });
     const example_tests = b.addTest(.{ .root_module = example_mod, .test_runner = runner });
     const run_example_tests = b.addRunArtifact(example_tests);
-    run_example_tests.addArg(b.fmt("--seed=0x{x}", .{b.graph.random_seed}));
     test_step.dependOn(&run_example_tests.step);
 
     // The Zig arm of the parse benchmarks (bench/README.md). It is always
@@ -78,7 +75,7 @@ pub fn build(b: *std.Build) void {
     });
     const run_bench = b.addRunArtifact(bench_exe);
     run_bench.setCwd(b.path("."));
-    if (b.args) |args| run_bench.addArgs(args);
+    run_bench.addPassthruArgs();
     b.step("bench", "Run the parse benchmarks (ReleaseFast); the numbers are not claims")
         .dependOn(&run_bench.step);
     b.step("bench-install", "Install the parse benchmark driver (zig-out/bin/parse-zig)")

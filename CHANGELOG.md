@@ -5,6 +5,10 @@ All notable changes to html are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Building html now requires Zig 0.17.1 or later in the 0.17 series.
+
 ### Added
 
 - `parse`, `parseFragment`, and `Parser`: the HTML Living Standard's tree construction, streaming, building a `Document`. Builds the expected tree for 1,963 of the 1,967 web-platform-tests tree construction cases; the other 4 expect `selectedcontent` cloning, which needs the DOM. `Parser.Context` fields no longer have defaults, so callers construct with `Context.init` instead of `.{}` or a partial literal.

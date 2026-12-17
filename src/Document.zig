@@ -5,12 +5,12 @@
 //! and `deinit` frees everything at once.
 
 const std = @import("std");
-const assert = std.debug.assert;
-const mem = std.mem;
-const testing = std.testing;
-const Allocator = mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
+const assert = std.debug.assert;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const testing = std.testing;
 
 const Document = @This();
 
@@ -248,10 +248,10 @@ pub const Tag = enum {
 
     const map: std.StaticStringMap(Tag) = .initComptime(entries: {
         @setEvalBranchQuota(10_000);
-        const fields = @typeInfo(Tag).@"enum".fields;
-        var kvs: [fields.len - 1]struct { []const u8, Tag } = undefined;
-        for (fields[0 .. fields.len - 1], &kvs) |field, *kv| {
-            kv.* = .{ field.name, @enumFromInt(field.value) };
+        const names = @typeInfo(Tag).@"enum".field_names;
+        var kvs: [names.len - 1]struct { []const u8, Tag } = undefined;
+        for (names[0..kvs.len], &kvs) |name, *kv| {
+            kv.* = .{ name, @field(Tag, name) };
         }
         break :entries kvs;
     });
@@ -289,11 +289,11 @@ pub fn deinit(doc: *Document) void {
 }
 
 pub fn node(doc: *const Document, index: Node.Index) *const Node {
-    return &doc.nodes.items[@intFromEnum(index)];
+    return &doc.nodes.items[@backingInt(index)];
 }
 
 pub fn nodeMut(doc: *Document, index: Node.Index) *Node {
-    return &doc.nodes.items[@intFromEnum(index)];
+    return &doc.nodes.items[@backingInt(index)];
 }
 
 /// The element at `index`, or null for any other kind of node.
@@ -323,8 +323,8 @@ pub const Children = struct {
 /// A new node with no parent. Its strings must already belong to the
 /// document; `dupe` copies one in.
 pub fn create(doc: *Document, data: Node.Data) Allocator.Error!Node.Index {
-    assert(doc.nodes.items.len < @intFromEnum(Node.Index.none));
-    const index: Node.Index = @enumFromInt(doc.nodes.items.len);
+    assert(doc.nodes.items.len < @backingInt(Node.Index.none));
+    const index: Node.Index = @fromBackingInt(@intCast(doc.nodes.items.len));
     try doc.nodes.append(doc.gpa, .init(data));
     return index;
 }
