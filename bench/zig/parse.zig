@@ -39,6 +39,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 pub fn benchmarkMain(b: *testingx.B) !void {
+    if (b.benchmem) std.process.fatal("parse-zig: use `just bench check` to count smp_allocator allocations", .{});
     docs = try load(b.io, gpa);
     try b.add("Parse", benchmarkParse);
 }
@@ -54,6 +55,7 @@ fn parseCurrent(b: *testingx.B) !void {
     const data = current;
     while (try b.loop()) {
         var doc = try html.parse(gpa, data, .{});
+        b.keepAlive(&doc);
         doc.deinit();
     }
     b.setBytes(@intCast(data.len));

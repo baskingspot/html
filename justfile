@@ -97,6 +97,8 @@ bench-compare ROUNDS="10": bench-corpus
     cargo build --quiet --release --locked --manifest-path bench/rust/Cargo.toml
     cp bench/rust/target/release/parse-rust zig-out/bin/
     arms=(zig go rust)
+    # Compare every document in the same format, regardless of just bench settings.
+    unset TESTINGX_BENCH_FILTER TESTINGX_BENCH_JSONL TESTINGX_BENCH_CYCLES
     # Only Go's depth limit on nested-divs can stand in for node counts.
     for arm in "${arms[@]}"; do zig-out/bin/parse-$arm check > "$out/check-$arm.txt"; done
     depth='nested-divs error="html: open stack of elements exceeds 512 nodes"'

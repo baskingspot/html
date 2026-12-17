@@ -16,13 +16,15 @@ Each arm is one program with the same contract. Run from the repository root, it
 
 scraper stands for Rust because html5ever is the only Rust parser that implements the standard's tree construction, and scraper is how Rust programs use it; `markup5ever_rcdom` calls itself a test-only DOM. All three arms parse with scripting enabled, their default.
 
-The Rust arm's global allocator counts allocations for `check`. Outside `check`, each allocation pays one relaxed atomic load for that.
+scraper's default `errors` feature collects parse errors in the tree's `Html` object, including during timing. The Rust arm's global allocator counts allocations for `check`. Outside `check`, each allocation pays one relaxed atomic load for that.
 
 ## Equivalence
 
-`just bench-compare` runs every arm's `check` first. It stops before timing if the counts of elements, attributes, text nodes, text bytes, or comments differ. Matching counts check that the arms do comparable work, but do not prove that the trees are identical. The allocation columns are not compared; each language counts differently.
+`just bench-compare` runs every arm's `check` first. It stops before timing if the counts of elements, attributes, text nodes, text bytes, or comments differ. The allocation columns are not compared; each language counts differently.
 
-x/net/html refuses documents nested deeper than 512 elements. The check accepts that specific error only for Go on `nested-divs`. Zig and Rust must still agree on that document. Go prints a `# SKIP` comment instead of a timing row.
+Even with valid UTF-8 and matching counts, attributes and tree structure can differ. For example, Go leaves a bare `xmlns` on `<svg>` in no namespace, while Zig assigns it the XMLNS namespace. Both count one attribute.
+
+x/net/html refuses documents nested deeper than 512 elements. The check accepts that specific error only for Go on `nested-divs`. Zig and Rust must still agree on that document. Go prints a `# SKIP` comment instead of a timing row. Compare individual rows: Go's geometric mean covers a different set of documents.
 
 ## Corpus
 
@@ -41,4 +43,6 @@ x/net/html refuses documents nested deeper than 512 elements. The check accepts 
 
 `just bench-compare [ROUNDS]` (default 10) builds the three arms, checks equivalence, then runs ROUNDS rounds. A round runs each arm once, in an order that rotates each round, so drift on the machine lands on every arm alike. Every run is pinned with `taskset` to the last core, which also makes Go's runtime use one processor. `benchstat` then compares the arms' rows with the Zig arm as the base. Everything lands in `zig-out/bench-compare/`: the raw output, the check tables, and `benchstat.txt`.
 
-`just bench` runs the Zig arm alone, with testingx's flags: `just bench --count=10 --filter=wikipedia`.
+`just bench` runs the Zig arm alone. Include the parent benchmark in testingx's filter: `just bench --count=10 --filter=Parse/wikipedia`. Only this recipe honors `TESTINGX_BENCH_*` settings. The comparison needs all the rows in Go benchmark format.
+
+For Zig allocation counts, run `just bench check`. The driver rejects `--benchmem` and `-m` because testingx counts only allocations through `b.allocator`. Timed parses use `std.heap.smp_allocator` directly so each iteration frees its tree.

@@ -9,8 +9,7 @@
 //
 // Each row times html.Parse over the document's bytes with Go's own
 // testing.Benchmark, so the garbage collector's work is inside the row.
-// x/net/html refuses documents nested deeper than 512 elements; their rows
-// are a `# SKIP` comment, which benchstat ignores.
+// Only the depth limit on nested-divs warrants a `# SKIP` comment.
 package main
 
 import (
@@ -63,6 +62,13 @@ func parse(data []byte) (*html.Node, error) {
 	return html.Parse(bytes.NewReader(data))
 }
 
+// x/net/html returns a plain error. Match the same diagnostic as bench-compare.
+func failUnlessDepthLimit(name string, err error) {
+	if name != "nested-divs" || err.Error() != "html: open stack of elements exceeds 512 nodes" {
+		fail("%s: %v", name, err)
+	}
+}
+
 func main() {
 	testing.Init()
 	count := flag.Int("count", 1, "run each benchmark N times")
@@ -75,13 +81,16 @@ func main() {
 	for range *count {
 		for _, doc := range docs {
 			if _, err := parse(doc.data); err != nil {
+				failUnlessDepthLimit(doc.name, err)
 				fmt.Printf("# SKIP BenchmarkParse/%s: %v\n", doc.name, err)
 				continue
 			}
 			result := testing.Benchmark(func(b *testing.B) {
 				b.SetBytes(int64(len(doc.data)))
 				for b.Loop() {
-					parse(doc.data)
+					if _, err := parse(doc.data); err != nil {
+						fail("%s: %v", doc.name, err)
+					}
 				}
 			})
 			fmt.Printf("BenchmarkParse/%s\t%s\n", doc.name, result.String())
@@ -117,6 +126,7 @@ func check(docs []document) {
 		root, err := parse(doc.data)
 		runtime.ReadMemStats(&after)
 		if err != nil {
+			failUnlessDepthLimit(doc.name, err)
 			fmt.Printf("%s error=%q\n", doc.name, err.Error())
 			continue
 		}
