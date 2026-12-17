@@ -10,9 +10,6 @@ pub const Entity = struct {
     codepoints: [2]u21,
 };
 
-/// The length of the longest name, the most a match can look ahead.
-pub const max_name_len = 32;
-
 /// All 2231 names, sorted in byte order.
 pub const table = [_]Entity{
     .{ .name = "AElig", .codepoints = .{ 0xC6, 0x0 } },

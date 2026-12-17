@@ -3,7 +3,7 @@
 Usage: python3 tools/entities.py entities.json > src/entities.zig
 
 entities.json is https://html.spec.whatwg.org/entities.json. The output is a
-table sorted by name in byte order, which `entities.zig` searches one input
+table sorted by name in byte order, which `Tokenizer.zig` searches one input
 byte at a time while matching a named character reference.
 """
 
@@ -14,7 +14,6 @@ import sys
 def main() -> None:
     table = json.load(open(sys.argv[1], encoding="utf-8"))
     rows = sorted((name[1:], value["codepoints"]) for name, value in table.items())
-    longest = max(len(name) for name, _ in rows)
     out = sys.stdout
     out.write("//! The named character references of the HTML standard, sorted by name.\n")
     out.write("//!\n")
@@ -26,8 +25,6 @@ def main() -> None:
     out.write("    name: []const u8,\n")
     out.write("    codepoints: [2]u21,\n")
     out.write("};\n\n")
-    out.write("/// The length of the longest name, the most a match can look ahead.\n")
-    out.write(f"pub const max_name_len = {longest};\n\n")
     out.write(f"/// All {len(rows)} names, sorted in byte order.\n")
     out.write("pub const table = [_]Entity{\n")
     for name, codepoints in rows:

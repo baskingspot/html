@@ -14,6 +14,7 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const ascii = std.ascii;
 const assert = std.debug.assert;
+const print = std.debug.print;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
@@ -2078,15 +2079,17 @@ fn matchEntity(bytes: []const u8, input_end: InputEnd) ?EntityMatch {
     var hi: u32 = table.len;
     var best: ?*const entities.Entity = null;
     var depth: u32 = 0;
-    while (depth < bytes.len and depth < entities.max_name_len) {
+    while (depth < bytes.len) {
         const byte = bytes[depth];
         lo = narrow(lo, hi, depth, byte, .first);
         hi = narrow(lo, hi, depth, byte, .past);
-        if (lo == hi) return .{ .entity = best };
+        if (lo == hi) break;
         depth += 1;
-        if (table[lo].name.len == depth) best = &table[lo];
-    }
-    if (depth == bytes.len and input_end == .open and depth < entities.max_name_len) return null;
+        if (table[lo].name.len == depth) {
+            best = &table[lo];
+            if (hi == lo + 1) break; // No longer name shares this prefix.
+        }
+    } else if (input_end == .open) return null;
     return .{ .entity = best };
 }
 
@@ -2244,4 +2247,27 @@ test "a token split across feeds waits for the rest" {
     tokenizer.finish();
     try testing.expectEqual(.eof, try tokenizer.next());
     try testing.expectEqual(.eof, try tokenizer.next());
+}
+
+test "named references are ready as soon as the semicolon arrives" {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{});
+    defer tokenizer.deinit();
+
+    for (&entities.table) |*entity| {
+        const name = entity.name;
+        if (name[name.len - 1] != ';') continue;
+        errdefer print("reference: &{s}\n", .{name});
+        try tokenizer.feed("&");
+        for (0..name.len - 1) |i| {
+            try tokenizer.feed(name[i..][0..1]);
+            try testing.expectEqual(null, try tokenizer.next());
+        }
+        try tokenizer.feed(";");
+        const tok = try tokenizer.next() orelse return error.MissingReference;
+        var actual = (try unicode.Utf8View.init(tok.text)).iterator();
+        for (entity.codepoints) |cp| {
+            if (cp != 0) try testing.expectEqual(cp, actual.nextCodepoint());
+        }
+        try testing.expectEqual(null, actual.nextCodepoint());
+    }
 }
