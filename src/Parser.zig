@@ -1985,32 +1985,33 @@ fn formattingAfterMarker(self: *const Parser, name: []const u8) ?Node.Index {
 
 fn pushFormatting(self: *Parser, node: Node.Index) Allocator.Error!void {
     var count: u32 = 0;
-    var earliest: usize = 0;
     var i = self.formatting.items.len;
     while (i > 0) {
         i -= 1;
         const entry = self.formatting.items[i];
         if (entry == marker) break;
-        if (self.sameFormatting(entry, node)) {
-            count += 1;
-            earliest = i;
+        if (!self.sameFormatting(entry, node)) continue;
+        count += 1;
+        // The third match from the end is the earliest (Noah's Ark clause).
+        if (count == 3) {
+            _ = self.formatting.orderedRemove(i);
+            break;
         }
     }
-    // The Noah's Ark clause: at most three of a kind after the last marker.
-    if (count >= 3) _ = self.formatting.orderedRemove(earliest);
     try self.formatting.append(self.gpa, node);
 }
 
 fn sameFormatting(self: *const Parser, a: Node.Index, b: Node.Index) bool {
     const x = self.el(a);
     const y = self.el(b);
-    if (x.namespace != y.namespace or !mem.eql(u8, x.name, y.name)) return false;
-    if (x.attributes.len != y.attributes.len) return false;
-    for (x.attributes) |attr| {
-        const found = for (y.attributes) |other| {
-            if (attr.namespace == other.namespace and mem.eql(u8, attr.name, other.name)) break other;
-        } else return false;
-        if (!mem.eql(u8, attr.value, found.value)) return false;
+    // Formatting elements are HTML tags with unique, unnamespaced attributes.
+    if (x.tag != y.tag or x.attributes.len != y.attributes.len) return false;
+    for (x.attributes, y.attributes) |attr, paired| {
+        const value = if (mem.eql(u8, attr.name, paired.name))
+            paired.value
+        else
+            y.attribute(attr.name) orelse return false;
+        if (!mem.eql(u8, attr.value, value)) return false;
     }
     return true;
 }

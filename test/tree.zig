@@ -205,6 +205,22 @@ test "ignored NULLs in table text leave no empty text node" {
     try expectTree("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }
 
+test "formatting reconstruction keeps the last three matches regardless of attribute order" {
+    // The first b drops out. The one with y=3 belongs to a different set.
+    const input = "<p><b x=1 y=2><b x=1 y=3><b y=2 x=1><b x=1 y=2><b y=2 x=1></p>z";
+    var doc = try parseBoth(input, .init(.html, "div"), .{});
+    defer doc.deinit();
+
+    const xy: []const Document.Attribute = &.{ .init("x", "1"), .init("y", "2") };
+    const yx: []const Document.Attribute = &.{ .init("y", "2"), .init("x", "1") };
+    var node = doc.node(.root).last_child;
+    for ([_][]const Document.Attribute{ &.{ .init("x", "1"), .init("y", "3") }, yx, xy, yx }) |attributes| {
+        try testing.expectEqualDeep(attributes, doc.element(node).?.attributes);
+        node = doc.node(node).first_child;
+    }
+    try testing.expectEqualStrings("z", doc.node(node).data.text.items);
+}
+
 test "a template fragment keeps its context after closing an inner template" {
     try expectTree("template", "</template><template><tr><td>first</template><form><form>last",
         \\| <template>
