@@ -95,6 +95,17 @@ test "the web-platform-tests tree construction corpus" {
     if (stats.tree_failures + stats.stream_failures + stats.stale != 0) return error.CorpusMismatch;
 }
 
+test "a described case does not hide the following cases" {
+    var cases: Cases = .{ .rest = "#data\na\n#errors\n#document\n| \"a\"\n\n" ++
+        "#description\nsecond\n#data\nb\n#errors\n#document\n| \"b\"\n\n" ++
+        "#data\nc\n#errors\n#document\n| \"c\"\n" };
+    for ([_][]const u8{ "a", "b", "c" }) |expected| {
+        const case = cases.next() orelse return error.MissingCase;
+        try testing.expectEqualStrings(expected, case.data);
+    }
+    try testing.expectEqual(null, cases.next());
+}
+
 test "ignored NULLs in table text leave no empty text node" {
     try expectFragment("div", "<table>\x00</table><table> \x00\t</table>", "| <table>\n| <table>\n|   \" \t\"");
 }
@@ -151,15 +162,13 @@ const Cases = struct {
 
     fn next(self: *Cases) ?Case {
         if (self.rest.len == 0) return null;
-        var chunk = self.rest;
-        self.rest = "";
+        const bytes = self.rest;
+        var end = bytes.len;
         for ([_][]const u8{ "\n\n#data\n", "\n\n#description\n" }) |sep| {
-            if (mem.find(u8, chunk, sep)) |i| {
-                self.rest = chunk[i + 2 ..];
-                chunk = chunk[0..i];
-            }
+            end = mem.find(u8, bytes[0..end], sep) orelse end;
         }
-        return parseCase(chunk);
+        self.rest = if (end == bytes.len) "" else bytes[end + 2 ..];
+        return parseCase(bytes[0..end]);
     }
 };
 

@@ -6,7 +6,9 @@ HTML in Zig, the way the WHATWG HTML standard parses it.
 
 This project is incubating. It is unstable, its API will change, and it is not ready to depend on.
 
-std has no HTML parser, and the Zig ones that follow the standard are GPL or stop short of it. This package implements the standard's parsing algorithm itself and checks it against the suites browsers use. The tokenizer passes all 7,045 html5lib-tests tokenizer cases, including the 2026 addition of processing instructions. Tree construction builds the expected tree for 1,963 of the 1,967 cases in the web-platform-tests tree construction corpus, 3,706 runs across both scripting modes; the other 4 need DOM behavior beyond parsing. Neither does I/O, and both take input in any split, so a document can stream through them from a socket.
+std has no HTML parser, and the Zig ones that follow the standard are GPL or stop short of it. This package implements the standard's parsing algorithm itself and checks it against the suites browsers use. Neither the tokenizer nor the parser does I/O, and both take input in any split, so a document can stream through them from a socket.
+
+The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, including processing instructions. Four runs differ on parse errors. Tree construction builds the expected tree for 1,963 of the 1,967 web-platform-tests cases (3,898 runs across both scripting modes). The other four need DOM behavior beyond parsing.
 
 - [The parser](#the-parser): `parse` and `Parser` run tree construction and return a `Document`, with the elements the markup implies.
 - [The document tree](#the-document-tree): `Document` is one array of nodes linked by index, with every string in one arena.
@@ -160,10 +162,10 @@ Callers that build a tree need to put the tokenizer into the text states by hand
 
 # Conformance
 
-`just test` runs the parser against the corpora browsers use.
+`just test` runs the parser against the corpora browsers use. It feeds each input whole and one byte at a time and compares the results.
 
-- The tokenizer corpus is `test/html5lib-tests/tokenizer/`, vendored at a pinned commit. Every case runs in every initial state, twice: fed whole and fed one byte at a time. Both runs must produce the expected tokens and parse errors.
-- The tree construction corpus is `test/wpt-tree-construction/`, vendored from web-platform-tests. Every case runs with scripting enabled and disabled.
+- The tokenizer corpus is `test/html5lib-tests/tokenizer/`, vendored at a pinned commit. Each case runs in every initial state it specifies, except for four inputs with lone surrogates that UTF-8 cannot represent.
+- The tree construction corpus is `test/wpt-tree-construction/`, vendored from web-platform-tests. Each case runs with scripting enabled and disabled unless it specifies one mode.
 - `xmlViolation.test` is excluded. Its expectations assume the "coercing an HTML DOM into an infoset" tweaks, which are not tokenizing.
 
 A case whose expectations contradict the standard or the rest of the corpus goes in `known_divergences` in `test/tokenizer.zig` or `test/tree.zig`, with the reason. The test fails when a listed case starts passing, so the list cannot outlive the problem.
