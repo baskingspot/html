@@ -431,39 +431,34 @@ fn isEnd(tok: *const Token, tags: []const Tag) bool {
     return tok.* == .end_tag and mem.findScalar(Tag, tags, tok.end_tag.tag) != null;
 }
 
-/// Comments and processing instructions go in the current place, and every
-/// mode but the initial ones ignores a DOCTYPE. True when `tok` was one.
-fn commonToken(self: *Parser, tok: *const Token) Allocator.Error!bool {
-    switch (tok.*) {
-        .comment => |data| try self.insertComment(data, null),
-        .processing_instruction => |pi| try self.insertPi(pi, null),
-        .doctype => {},
+/// Insert a comment or processing instruction and ignore a DOCTYPE. Only
+/// the initial mode handles DOCTYPE itself. A parent of `.none` means the
+/// appropriate place for inserting a node.
+fn commonToken(self: *Parser, tok: *const Token, parent: Node.Index) Allocator.Error!bool {
+    const data: Node.Data = switch (tok.*) {
+        .comment => |text| .{ .comment = try self.doc.dupe(text) },
+        .processing_instruction => |pi| .{ .processing_instruction = .{
+            .target = try self.doc.dupe(pi.target),
+            .data = try self.doc.dupe(pi.data),
+        } },
+        .doctype => return true,
         else => return false,
-    }
+    };
+    const place = if (parent == .none) self.appropriatePlace(.none) else self.adjust(.{ .parent = parent });
+    const node = try self.doc.create(data);
+    self.doc.insertBefore(place.parent, node, place.before);
     return true;
 }
 
 // The insertion modes, §13.2.6.4.
 
 fn initial(self: *Parser, tok: *Token) Allocator.Error!Next {
-    const root: Location = .{ .parent = .root };
-    switch (tok.*) {
-        .chars => |c| if (c.class == .whitespace) return .done,
-        .comment => |data| {
-            try self.insertComment(data, root);
-            return .done;
-        },
-        .processing_instruction => |pi| {
-            try self.insertPi(pi, root);
-            return .done;
-        },
-        .doctype => |d| {
-            try self.insertDoctype(d);
-            self.mode = .before_html;
-            return .done;
-        },
-        else => {},
+    if (tok.* == .doctype) {
+        try self.insertDoctype(tok.doctype);
+        self.mode = .before_html;
+        return .done;
     }
+    if (isWhitespace(tok) or try self.commonToken(tok, .root)) return .done;
     self.doc.mode = .quirks;
     self.mode = .before_html;
     return .reprocess;
@@ -505,36 +500,19 @@ fn startsWithIgnoreCase(haystack: []const u8, prefix: []const u8) bool {
 }
 
 fn beforeHtml(self: *Parser, tok: *Token) Allocator.Error!Next {
-    const root: Location = .{ .parent = .root };
-    switch (tok.*) {
-        .doctype => return .done,
-        .comment => |data| {
-            try self.insertComment(data, root);
-            return .done;
-        },
-        .processing_instruction => |pi| {
-            try self.insertPi(pi, root);
-            return .done;
-        },
-        .chars => |c| if (c.class == .whitespace) return .done,
-        .end_tag => |t| switch (t.tag) {
-            .head, .body, .html, .br => {},
-            else => return .done,
-        },
-        .start_tag, .eof => {},
-    }
+    if (isWhitespace(tok) or try self.commonToken(tok, .root)) return .done;
+    if (tok.* == .end_tag and !isEnd(tok, &.{ .head, .body, .html, .br })) return .done;
     // This is the only insertion mode that adds an element to the document.
     const explicit = isStart(tok, &.{.html});
     const attributes = if (explicit) tok.start_tag.attributes else &.{};
     const html = try self.createElement(.html, "html", .html, attributes);
-    _ = try self.insertElement(html, root);
+    _ = try self.insertElement(html, .{ .parent = .root });
     self.mode = .before_head;
     return if (explicit) .done else .reprocess;
 }
 
 fn beforeHead(self: *Parser, tok: *Token) Allocator.Error!Next {
-    if (isWhitespace(tok)) return .done;
-    if (try self.commonToken(tok)) return .done;
+    if (isWhitespace(tok) or try self.commonToken(tok, .none)) return .done;
     if (isStart(tok, &.{.html})) return self.step(.in_body, tok);
     if (tok.* == .end_tag and !isEnd(tok, &.{ .head, .body, .html, .br })) return .done;
     const explicit = isStart(tok, &.{.head});
@@ -548,7 +526,7 @@ fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
         try self.insertChars(tok.chars.data);
         return .done;
     }
-    if (try self.commonToken(tok)) return .done;
+    if (try self.commonToken(tok, .none)) return .done;
     switch (tok.*) {
         .start_tag => |*t| switch (t.tag) {
             .html => return self.step(.in_body, tok),
@@ -644,7 +622,7 @@ fn afterHead(self: *Parser, tok: *Token) Allocator.Error!Next {
         try self.insertChars(tok.chars.data);
         return .done;
     }
-    if (try self.commonToken(tok)) return .done;
+    if (try self.commonToken(tok, .none)) return .done;
     switch (tok.*) {
         .start_tag => |*t| switch (t.tag) {
             .html => return self.step(.in_body, tok),
@@ -684,7 +662,7 @@ fn afterHead(self: *Parser, tok: *Token) Allocator.Error!Next {
 fn inBody(self: *Parser, tok: *Token) Allocator.Error!Next {
     switch (tok.*) {
         .chars => |c| try self.inBodyChars(c),
-        .comment, .processing_instruction, .doctype => _ = try self.commonToken(tok),
+        .comment, .processing_instruction, .doctype => _ = try self.commonToken(tok, .none),
         .eof => if (self.parsingTemplateContents()) return self.step(.in_template, tok),
         .start_tag => return self.inBodyStartTag(tok),
         .end_tag => return self.inBodyEndTag(tok),
@@ -1158,7 +1136,7 @@ fn inTable(self: *Parser, tok: *Token) Allocator.Error!Next {
             return .reprocess;
         },
         .comment, .processing_instruction, .doctype => {
-            _ = try self.commonToken(tok);
+            _ = try self.commonToken(tok, .none);
             return .done;
         },
         .start_tag => |*t| if (try self.inTableStartTag(tok, t)) |next| return next,
@@ -1265,7 +1243,7 @@ fn inColumnGroup(self: *Parser, tok: *Token) Allocator.Error!Next {
         try self.insertChars(tok.chars.data);
         return .done;
     }
-    if (try self.commonToken(tok)) return .done;
+    if (try self.commonToken(tok, .none)) return .done;
     switch (tok.*) {
         .start_tag => |*t| switch (t.tag) {
             .html => return self.step(.in_body, tok),
@@ -1440,23 +1418,11 @@ fn inTemplate(self: *Parser, tok: *Token) Allocator.Error!Next {
 }
 
 fn afterBody(self: *Parser, tok: *Token) Allocator.Error!Next {
-    const html: Location = .{ .parent = self.open.items[0] };
-    switch (tok.*) {
-        .chars => |c| if (c.class == .whitespace) return self.step(.in_body, tok),
-        .comment => |data| {
-            try self.insertComment(data, html);
-            return .done;
-        },
-        .processing_instruction => |pi| {
-            try self.insertPi(pi, html);
-            return .done;
-        },
-        .doctype, .eof => return .done,
-        .start_tag => |t| if (t.tag == .html) return self.step(.in_body, tok),
-        .end_tag => |t| if (t.tag == .html) {
-            if (self.context == .none) self.mode = .after_after_body;
-            return .done;
-        },
+    if (tok.* == .eof or try self.commonToken(tok, self.open.items[0])) return .done;
+    if (isWhitespace(tok) or isStart(tok, &.{.html})) return self.step(.in_body, tok);
+    if (isEnd(tok, &.{.html})) {
+        if (self.context == .none) self.mode = .after_after_body;
+        return .done;
     }
     self.mode = .in_body;
     return .reprocess;
@@ -1467,7 +1433,7 @@ fn inFrameset(self: *Parser, tok: *Token) Allocator.Error!Next {
         try self.insertChars(tok.chars.data);
         return .done;
     }
-    if (try self.commonToken(tok)) return .done;
+    if (try self.commonToken(tok, .none)) return .done;
     switch (tok.*) {
         .start_tag => |*t| switch (t.tag) {
             .html => return self.step(.in_body, tok),
@@ -1495,7 +1461,7 @@ fn afterFrameset(self: *Parser, tok: *Token) Allocator.Error!Next {
         try self.insertChars(tok.chars.data);
         return .done;
     }
-    if (try self.commonToken(tok)) return .done;
+    if (try self.commonToken(tok, .none)) return .done;
     if (isStart(tok, &.{.html})) return self.step(.in_body, tok);
     if (isStart(tok, &.{.noframes})) return self.step(.in_head, tok);
     if (isEnd(tok, &.{.html})) self.mode = .after_after_frameset;
@@ -1503,32 +1469,16 @@ fn afterFrameset(self: *Parser, tok: *Token) Allocator.Error!Next {
 }
 
 fn afterAfterBody(self: *Parser, tok: *Token) Allocator.Error!Next {
-    switch (tok.*) {
-        .comment => |data| try self.insertComment(data, .{ .parent = .root }),
-        .processing_instruction => |pi| try self.insertPi(pi, .{ .parent = .root }),
-        .eof => {},
-        else => {
-            if (tok.* == .doctype or isWhitespace(tok) or isStart(tok, &.{.html})) {
-                return self.step(.in_body, tok);
-            }
-            self.mode = .in_body;
-            return .reprocess;
-        },
-    }
-    return .done;
+    if (tok.* == .eof or try self.commonToken(tok, .root)) return .done;
+    if (isWhitespace(tok) or isStart(tok, &.{.html})) return self.step(.in_body, tok);
+    self.mode = .in_body;
+    return .reprocess;
 }
 
 fn afterAfterFrameset(self: *Parser, tok: *Token) Allocator.Error!Next {
-    switch (tok.*) {
-        .comment => |data| try self.insertComment(data, .{ .parent = .root }),
-        .processing_instruction => |pi| try self.insertPi(pi, .{ .parent = .root }),
-        else => {
-            if (tok.* == .doctype or isWhitespace(tok) or isStart(tok, &.{.html})) {
-                return self.step(.in_body, tok);
-            }
-            if (isStart(tok, &.{.noframes})) return self.step(.in_head, tok);
-        },
-    }
+    if (try self.commonToken(tok, .root)) return .done;
+    if (isWhitespace(tok) or isStart(tok, &.{.html})) return self.step(.in_body, tok);
+    if (isStart(tok, &.{.noframes})) return self.step(.in_head, tok);
     return .done;
 }
 
@@ -1544,7 +1494,7 @@ fn foreignContent(self: *Parser, tok: *Token) Allocator.Error!Next {
                 self.frameset_ok = .not_ok;
             },
         },
-        .comment, .processing_instruction, .doctype => _ = try self.commonToken(tok),
+        .comment, .processing_instruction, .doctype => _ = try self.commonToken(tok, .none),
         .start_tag => |*t| {
             if (breaksOut(t)) return self.breakOut(tok);
             try self.foreignStartTag(t);
@@ -1804,21 +1754,6 @@ fn insertChars(self: *Parser, data: []const u8) Allocator.Error!void {
     t.appendSliceAssumeCapacity(data);
     const node = try self.doc.create(.{ .text = t });
     self.doc.insertBefore(place.parent, node, place.before);
-}
-
-fn insertComment(self: *Parser, data: []const u8, place: ?Location) Allocator.Error!void {
-    const where = if (place) |p| self.adjust(p) else self.appropriatePlace(.none);
-    const node = try self.doc.create(.{ .comment = try self.doc.dupe(data) });
-    self.doc.insertBefore(where.parent, node, where.before);
-}
-
-fn insertPi(self: *Parser, pi: Tokenizer.ProcessingInstruction, place: ?Location) Allocator.Error!void {
-    const where = if (place) |p| self.adjust(p) else self.appropriatePlace(.none);
-    const node = try self.doc.create(.{ .processing_instruction = .{
-        .target = try self.doc.dupe(pi.target),
-        .data = try self.doc.dupe(pi.data),
-    } });
-    self.doc.insertBefore(where.parent, node, where.before);
 }
 
 /// The generic raw text and RCDATA element parsing algorithms, and the
