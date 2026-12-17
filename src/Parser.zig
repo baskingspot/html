@@ -475,14 +475,8 @@ fn insertDoctype(self: *Parser, d: Tokenizer.Doctype) Allocator.Error!void {
         .public_id = try self.doc.dupe(d.public_id orelse ""),
         .system_id = try self.doc.dupe(d.system_id orelse ""),
     } });
-    var it = self.doc.children(.root);
-    const has_child = while (it.next()) |child| {
-        switch (self.doc.node(child).data) {
-            .doctype, .element => break true,
-            else => {},
-        }
-    } else false;
-    if (!has_child) self.doc.append(.root, node);
+    // Only the initial mode inserts a DOCTYPE, before the document element.
+    self.doc.append(.root, node);
     self.doc.mode = doctypeMode(d);
 }
 
@@ -523,40 +517,30 @@ fn beforeHtml(self: *Parser, tok: *Token) Allocator.Error!Next {
             return .done;
         },
         .chars => |c| if (c.class == .whitespace) return .done,
-        .start_tag => |*t| if (t.tag == .html) {
-            const html = try self.createElement(.html, t.name, t.tag, t.attributes);
-            try self.insertElement(html, root);
-            try self.open.append(self.gpa, html);
-            self.mode = .before_head;
-            return .done;
-        },
         .end_tag => |t| switch (t.tag) {
             .head, .body, .html, .br => {},
             else => return .done,
         },
-        .eof => {},
+        .start_tag, .eof => {},
     }
-    const html = try self.createElement(.html, "html", .html, &.{});
-    try self.insertElement(html, root);
-    try self.open.append(self.gpa, html);
+    // This is the only insertion mode that adds an element to the document.
+    const explicit = isStart(tok, &.{.html});
+    const attributes = if (explicit) tok.start_tag.attributes else &.{};
+    const html = try self.createElement(.html, "html", .html, attributes);
+    _ = try self.insertElement(html, root);
     self.mode = .before_head;
-    return .reprocess;
+    return if (explicit) .done else .reprocess;
 }
 
 fn beforeHead(self: *Parser, tok: *Token) Allocator.Error!Next {
     if (isWhitespace(tok)) return .done;
     if (try self.commonToken(tok)) return .done;
     if (isStart(tok, &.{.html})) return self.step(.in_body, tok);
-    if (isStart(tok, &.{.head})) {
-        self.head = try self.insertHtml(&tok.start_tag);
-        self.mode = .in_head;
-        return .done;
-    }
     if (tok.* == .end_tag and !isEnd(tok, &.{ .head, .body, .html, .br })) return .done;
-    var head = fake(.head);
-    self.head = try self.insertHtml(&head);
+    const explicit = isStart(tok, &.{.head});
+    self.head = try self.insertHtml(if (explicit) &tok.start_tag else &fake(.head));
     self.mode = .in_head;
-    return .reprocess;
+    return if (explicit) .done else .reprocess;
 }
 
 fn inHead(self: *Parser, tok: *Token) Allocator.Error!Next {
@@ -1775,40 +1759,27 @@ fn createElement(
     return self.doc.create(.{ .element = element });
 }
 
-/// A new element for the token `node` was created for. The token's
-/// attributes are the element's, since only `html` and `body` gain more.
+/// Only formatting elements are cloned. They never gain attributes after
+/// insertion, so the clone can share the original's attribute slice.
 fn cloneElement(self: *Parser, node: Node.Index) Allocator.Error!Node.Index {
-    var e = self.el(node).*;
-    if (e.template_contents != .none) e.template_contents = try self.doc.create(.fragment);
+    const e = self.el(node).*;
+    assert(e.template_contents == .none);
     return self.doc.create(.{ .element = e });
 }
 
-fn insertElement(self: *Parser, element: Node.Index, place: Location) Allocator.Error!void {
-    if (self.doc.node(place.parent).data == .document) {
-        var it = self.doc.children(.root);
-        while (it.next()) |child| if (self.isElement(child)) return;
-    }
+fn insertElement(self: *Parser, element: Node.Index, place: Location) Allocator.Error!Node.Index {
+    try self.open.append(self.gpa, element);
     self.doc.insertBefore(place.parent, element, place.before);
+    return element;
 }
 
 fn insertForeign(self: *Parser, t: *const TagToken, namespace: Namespace) Allocator.Error!Node.Index {
     const element = try self.createElement(namespace, t.name, t.tag, t.attributes);
-    try self.insertElement(element, self.appropriatePlace(.none));
-    try self.open.append(self.gpa, element);
-    return element;
+    return self.insertElement(element, self.appropriatePlace(.none));
 }
 
 fn insertHtml(self: *Parser, t: *const TagToken) Allocator.Error!Node.Index {
     return self.insertForeign(t, .html);
-}
-
-/// Insert a clone of `node` where an element goes, as reconstructing the
-/// active formatting elements does.
-fn insertClone(self: *Parser, node: Node.Index) Allocator.Error!Node.Index {
-    const element = try self.cloneElement(node);
-    try self.insertElement(element, self.appropriatePlace(.none));
-    try self.open.append(self.gpa, element);
-    return element;
 }
 
 fn insertChars(self: *Parser, data: []const u8) Allocator.Error!void {
@@ -2037,7 +2008,8 @@ fn reconstruct(self: *Parser) Allocator.Error!void {
         if (entry == marker or self.openIndex(entry) != null) break;
     }
     while (i < len) : (i += 1) {
-        self.formatting.items[i] = try self.insertClone(self.formatting.items[i]);
+        const clone = try self.cloneElement(self.formatting.items[i]);
+        self.formatting.items[i] = try self.insertElement(clone, self.appropriatePlace(.none));
     }
 }
 
