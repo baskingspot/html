@@ -16,10 +16,23 @@ const Markers = @This();
 
 pub const Pair = struct { start: Index, end: Index };
 
-/// A unique marker needs only a scope check. For repeated names, `.none`
-/// means we must consult the tree to find the first one in the current order.
-/// Once ambiguous, a name stays on that path even if a patch removes a copy.
-names: std.array_hash_map.String(Index),
+/// Consecutive slots verified to be siblings in that order. The parser can
+/// move their parent, but adoption moves its children together, in order.
+/// Other duplicates need a live tree walk (`null`).
+const Run = struct {
+    head: Index,
+    tail: Index,
+
+    fn advance(run: *Run, doc: *const Document) void {
+        // A nested patch can still target an open patch's marker. Only
+        // skip it once removed, when the parser cannot reattach it.
+        while (run.head != run.tail and doc.node(run.head).parent == .none) {
+            run.head = @fromBackingInt(@backingInt(run.head) + 1);
+        }
+    }
+};
+
+names: std.array_hash_map.String(?Run),
 strings: std.heap.ArenaAllocator,
 buf: ArrayList(u8),
 checked: usize,
@@ -42,20 +55,28 @@ pub fn find(self: *Markers, doc: *const Document, scope: Index, name: []const u8
         if (node.data != .processing_instruction or node.parent == .none) continue;
         if (!try readName(doc.gpa, node.data.processing_instruction, &self.buf)) continue;
         const id: Index = @fromBackingInt(@intCast(i));
-        if (self.names.getPtr(self.buf.items)) |old| {
-            // Once a patch removes a PI the parser never reattaches it.
-            old.* = if (old.* != .none and doc.node(old.*).parent == .none) id else .none;
+        const single: Run = .{ .head = id, .tail = id };
+        if (self.names.getPtr(self.buf.items)) |entry| {
+            const run = if (entry.*) |*r| r else continue;
+            run.advance(doc);
+            if (doc.node(run.head).parent == .none) {
+                entry.* = single;
+            } else if (@backingInt(run.tail) + 1 == i and node.prev_sibling == run.tail) {
+                run.tail = id;
+            } else entry.* = null;
         } else {
             const key = try self.strings.allocator().dupe(u8, self.buf.items);
-            try self.names.putNoClobber(doc.gpa, key, id);
+            try self.names.putNoClobber(doc.gpa, key, single);
         }
     }
     self.checked = doc.nodes.items.len;
 
-    var start = self.names.get(name) orelse return null;
-    if (start == .none) {
-        start = try first(doc, scope, name, &self.buf) orelse return null;
-    } else if (!doc.isInclusiveAncestor(scope, start)) return null;
+    const entry = self.names.getPtr(name) orelse return null;
+    const start = if (entry.*) |*run| blk: {
+        run.advance(doc);
+        if (!doc.isInclusiveAncestor(scope, run.head)) return null;
+        break :blk run.head;
+    } else try first(doc, scope, name, &self.buf) orelse return null;
     const point = mem.eql(u8, doc.node(start).data.processing_instruction.target, "marker");
     return .{ .start = start, .end = if (point) start else findEnd(doc, start) };
 }
@@ -275,7 +296,21 @@ test "lazy marker lookup agrees with current tree order and sibling ranges" {
     const scopes = [_]Index{ .root, a, b };
     doc.append(.root, b);
     doc.append(b, a);
+    const head = try Model.pi(&doc, "marker", Model.x);
+    doc.append(a, head);
+    const middle = try Model.pi(&doc, "marker", Model.x);
+    doc.append(a, middle);
     doc.append(a, try Model.pi(&doc, "marker", Model.x));
+    try Model.check(&doc, &markers, &scopes);
+    doc.insertBefore(a, try doc.create(.{ .comment = "patch" }), head);
+    try Model.check(&doc, &markers, &scopes);
+    doc.remove(head);
+    doc.remove(a);
+    doc.append(.root, a);
+    try Model.check(&doc, &markers, &scopes);
+    doc.remove(middle);
+    doc.remove(a);
+    doc.append(b, a);
     try Model.check(&doc, &markers, &scopes);
 
     const start = try Model.pi(&doc, "start", Model.x);
@@ -300,6 +335,10 @@ test "lazy marker lookup agrees with current tree order and sibling ranges" {
     doc.remove(start);
     doc.remove(inner);
     try Model.check(&doc, &markers, &scopes);
-    doc.append(b, try Model.pi(&doc, "marker", Model.y));
+    const later = try Model.pi(&doc, "marker", Model.y);
+    doc.append(b, later);
+    try Model.check(&doc, &markers, &scopes);
+    // Consecutive slots alone do not imply tree order.
+    doc.insertBefore(b, try Model.pi(&doc, "marker", Model.y), later);
     try Model.check(&doc, &markers, &scopes);
 }

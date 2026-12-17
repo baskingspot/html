@@ -124,6 +124,23 @@ const Patch = struct { target: Node.Index, markers: Markers.Pair, namespace: Nam
 /// A marker in the list of active formatting elements.
 const marker: Node.Index = .none;
 
+const Names = std.array_hash_map.String(void);
+
+const MergedAttributes = struct {
+    list: ArrayList(Attribute),
+    names: Names,
+};
+
+/// A negative lookup can skip the bottom of a deep stack. Positive
+/// lookups still follow the rule's own scope and namespace checks.
+const Prefix = struct {
+    len: usize,
+    last: Node.Index,
+    tags: EnumSet(Tag),
+    other: Names,
+    indexed: usize,
+};
+
 gpa: Allocator,
 scripting: Scripting,
 tokenizer: Tokenizer,
@@ -134,6 +151,7 @@ template_modes: ArrayList(TemplateMode),
 patch_markers: Markers,
 /// The stack of open elements; the current node is last.
 open: ArrayList(Node.Index),
+prefix: Prefix,
 /// The list of active formatting elements, with `marker` entries.
 formatting: ArrayList(Node.Index),
 head: Node.Index,
@@ -150,8 +168,8 @@ run: Run,
 attributes: ArrayList(Attribute),
 /// Only these two elements can gain attributes after insertion. Keep the
 /// growing lists in the document arena, like text, and expose their slices.
-html_attributes: ArrayList(Attribute),
-body_attributes: ArrayList(Attribute),
+html_attributes: MergedAttributes,
+body_attributes: MergedAttributes,
 /// The pending table character tokens.
 pending: ArrayList(u8),
 
@@ -202,6 +220,7 @@ fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment })
         .template_modes = .empty,
         .patch_markers = .init(gpa),
         .open = .empty,
+        .prefix = .{ .len = 0, .last = .none, .tags = .empty, .other = .empty, .indexed = 0 },
         .formatting = .empty,
         .head = .none,
         .form = .none,
@@ -212,8 +231,8 @@ fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment })
         .skip = .none,
         .run = .parsing,
         .attributes = .empty,
-        .html_attributes = .empty,
-        .body_attributes = .empty,
+        .html_attributes = .{ .list = .empty, .names = .empty },
+        .body_attributes = .{ .list = .empty, .names = .empty },
         .pending = .empty,
     };
 }
@@ -225,6 +244,9 @@ pub fn deinit(self: *Parser) void {
     self.template_modes.deinit(gpa);
     self.patch_markers.deinit(gpa);
     self.open.deinit(gpa);
+    self.prefix.other.deinit(gpa);
+    self.html_attributes.names.deinit(gpa);
+    self.body_attributes.names.deinit(gpa);
     self.formatting.deinit(gpa);
     self.attributes.deinit(gpa);
     self.pending.deinit(gpa);
@@ -885,26 +907,32 @@ fn framesetStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
 
 /// Add the attributes `node` lacks, for a stray `<html>` or `<body>`.
 fn mergeAttributes(self: *Parser, node: Node.Index, attributes: []Attribute) Allocator.Error!void {
+    if (attributes.len == 0) return;
     const e = &self.doc.nodeMut(node).data.element;
-    // The tokenizer already removed duplicates within this tag. Collect
-    // the additions in the token's scratch before growing the element.
-    var count: usize = 0;
-    for (attributes) |a| {
-        if (e.attribute(a.name) != null) continue;
-        attributes[count] = .init(try self.doc.dupe(a.name), try self.doc.dupe(a.value));
-        count += 1;
-    }
-    if (count == 0) return;
-
     const merged = switch (e.tag) {
         .html => &self.html_attributes,
         .body => &self.body_attributes,
         else => unreachable,
     };
+    const indexed = e.attributes.len >= 32;
+    if (indexed and merged.names.count() == 0) {
+        for (e.attributes) |a| try merged.names.putNoClobber(self.gpa, a.name, {});
+    }
+    // The tokenizer already removed duplicates within this tag. Collect
+    // the additions in the token's scratch before growing the element.
+    var count: usize = 0;
+    for (attributes) |a| {
+        if (if (indexed) merged.names.contains(a.name) else e.attribute(a.name) != null) continue;
+        attributes[count] = .init(try self.doc.dupe(a.name), try self.doc.dupe(a.value));
+        if (indexed) try merged.names.putNoClobber(self.gpa, attributes[count].name, {});
+        count += 1;
+    }
+    if (count == 0) return;
+
     const arena = self.doc.arena.allocator();
-    if (merged.items.len == 0) try merged.appendSlice(arena, e.attributes);
-    try merged.appendSlice(arena, attributes[0..count]);
-    e.attributes = merged.items;
+    if (merged.list.items.len == 0) try merged.list.appendSlice(arena, e.attributes);
+    try merged.list.appendSlice(arena, attributes[0..count]);
+    e.attributes = merged.list.items;
 }
 
 fn formStartTag(self: *Parser, t: *const TagToken, rule: enum { body, table }) Allocator.Error!void {
@@ -942,7 +970,7 @@ fn listItemStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
 fn formattingStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
     switch (t.tag) {
         .a => if (self.formattingAfterMarker("a")) |a| {
-            if (try self.adoptionAgency("a") == .any_other_end_tag) self.anyOtherEndTag(t);
+            if (try self.adoptionAgency("a") == .any_other_end_tag) try self.anyOtherEndTag(t);
             if (self.formattingIndex(a)) |i| _ = self.formatting.orderedRemove(i);
             self.removeOpen(a);
         },
@@ -951,7 +979,7 @@ fn formattingStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
             if (self.hasInScope(.nobr, .default)) {
                 // A marker can hide the open `nobr` from the algorithm, which
                 // then closes it as an end tag would.
-                if (try self.adoptionAgency("nobr") == .any_other_end_tag) self.anyOtherEndTag(t);
+                if (try self.adoptionAgency("nobr") == .any_other_end_tag) try self.anyOtherEndTag(t);
             }
         },
         else => {},
@@ -1048,7 +1076,7 @@ fn inBodyEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             while (!self.isHtmlIn(self.open.pop().?, headings)) {}
         },
         .a, .b, .big, .code, .em, .font, .i, .nobr, .s, .small, .strike, .strong, .tt, .u => {
-            if (try self.adoptionAgency(t.name) == .any_other_end_tag) self.anyOtherEndTag(t);
+            if (try self.adoptionAgency(t.name) == .any_other_end_tag) try self.anyOtherEndTag(t);
         },
         .applet, .marquee, .object => {
             if (!self.hasInScope(t.tag, .default)) return .done;
@@ -1060,7 +1088,7 @@ fn inBodyEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             var br = fake(.br);
             try self.voidStartTag(&br);
         },
-        else => self.anyOtherEndTag(t),
+        else => try self.anyOtherEndTag(t),
     }
     return .done;
 }
@@ -1079,7 +1107,7 @@ fn formEndTag(self: *Parser) void {
     }
 }
 
-fn anyOtherEndTag(self: *Parser, t: *const TagToken) void {
+fn anyOtherEndTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
     var i = self.open.items.len;
     while (i > 0) {
         i -= 1;
@@ -1091,6 +1119,10 @@ fn anyOtherEndTag(self: *Parser, t: *const TagToken) void {
             return;
         }
         if (self.isSpecial(node)) return;
+        if (self.checkPrefix(i)) {
+            if (!self.prefix.tags.contains(t.tag)) return;
+            if (t.tag == .other and !try self.prefixHasName(t.name)) return;
+        }
     }
 }
 
@@ -1124,6 +1156,7 @@ fn adoptionAgency(self: *Parser, subject: []const u8) Allocator.Error!Adoption {
 
 /// One pass of the adoption agency's outer loop, from the furthest block on.
 fn adoptOnce(self: *Parser, formatting_element: Node.Index, fe_open: usize, furthest_open: usize) Allocator.Error!void {
+    self.prefix.last = .none;
     const furthest_block = self.open.items[furthest_open];
     const common_ancestor = self.open.items[fe_open - 1];
     // Removing earlier entries can shift the bookmark but never removes
@@ -1852,11 +1885,50 @@ fn rawText(self: *Parser, t: *const TagToken, state: Tokenizer.TextState) Alloca
 
 // The stack of open elements, §13.2.4.2.
 
+/// For each 32 nodes searched from the top, index at most 32 from the
+/// bottom. A short search must never rebuild a deep stack. The two walks
+/// can overlap: a miss in the prefix still rules out the unsearched part.
+fn checkPrefix(self: *Parser, remaining: usize) bool {
+    const stack = self.open.items;
+    if (remaining < 32 or (stack.len - remaining) % 32 != 0) return false;
+    const p = &self.prefix;
+    // Pushes use fresh nodes except the temporary head. removeOpen and
+    // adoptOnce invalidate middle edits; a pop past the checkpoint followed
+    // by regrowth cannot restore the same node at the same position.
+    if (p.len > stack.len or (p.len != 0 and stack[p.len - 1] != p.last)) {
+        p.tags = .empty;
+        p.other.clearAndFree(self.gpa);
+        p.indexed = 0;
+        p.len = 0;
+    }
+    if (p.len >= remaining) return true;
+    const len = @min(remaining, p.len + 32);
+    for (stack[p.len..len]) |node| {
+        const e = self.el(node);
+        if (e.namespace == .html) p.tags.insert(e.tag);
+    }
+    p.len = len;
+    p.last = stack[len - 1];
+    return len == remaining;
+}
+
+/// Only unknown names share a tag. Their strings live in the document.
+fn prefixHasName(self: *Parser, name: []const u8) Allocator.Error!bool {
+    const p = &self.prefix;
+    for (self.open.items[p.indexed..p.len]) |node| {
+        const e = self.el(node);
+        if (e.namespace == .html and e.tag == .other) try p.other.put(self.gpa, e.name, {});
+    }
+    p.indexed = p.len;
+    return p.other.contains(name);
+}
+
 fn openIndex(self: *const Parser, node: Node.Index) ?usize {
     return mem.findScalarLast(Node.Index, self.open.items, node);
 }
 
 fn removeOpen(self: *Parser, node: Node.Index) void {
+    self.prefix.last = .none;
     if (self.openIndex(node)) |i| _ = self.open.orderedRemove(i);
 }
 
@@ -1900,7 +1972,7 @@ fn isScopeBoundary(self: *const Parser, node: Node.Index, scope: Scope) bool {
 }
 
 /// Whether the stack has an HTML element with this tag in the scope.
-fn hasInScope(self: *const Parser, tag: Tag, scope: Scope) bool {
+fn hasInScope(self: *Parser, tag: Tag, scope: Scope) bool {
     var i = self.open.items.len;
     while (i > 0) {
         i -= 1;
@@ -1911,17 +1983,19 @@ fn hasInScope(self: *const Parser, tag: Tag, scope: Scope) bool {
         // it went on the stack. Every button-scope boundary is special,
         // so adoption cannot remove a boundary from below the block.
         if (tag == .p and scope == .button and self.isHtmlIn(node, block_tags)) return false;
+        if (self.checkPrefix(i) and !self.prefix.tags.contains(tag)) return false;
     }
     return false;
 }
 
-fn hasAnyInScope(self: *const Parser, tags: EnumSet(Tag)) bool {
+fn hasAnyInScope(self: *Parser, tags: EnumSet(Tag)) bool {
     var i = self.open.items.len;
     while (i > 0) {
         i -= 1;
         const node = self.open.items[i];
         if (self.isHtmlIn(node, tags)) return true;
         if (self.isScopeBoundary(node, .default)) return false;
+        if (self.checkPrefix(i) and self.prefix.tags.intersectWith(tags).count() == 0) return false;
     }
     return false;
 }
@@ -2338,4 +2412,59 @@ test "stray html and body tags append only missing attributes in order" {
     try testing.expectEqualDeep(@as([]const Attribute, &.{
         .init("id", "a"), .init("lang", "fr"), .init("z", "1"), .init("a", "2"),
     }), doc.element(body).?.attributes);
+}
+
+test "deep end tags find the new ancestor after popping and regrowing the stack" {
+    try testing.checkAllAllocationFailures(testing.allocator, deepEndTags, .{});
+}
+
+fn deepEndTags(gpa: Allocator) !void {
+    var p = try initFragment(gpa, .init(.html, "div"), .{});
+    defer p.deinit();
+    const names = [_][]const u8{ "x-first", "x-second", "section", "h3" };
+    var buf: [64]u8 = undefined;
+    for (names) |name| {
+        try p.feed(try mem.print(&buf, "<{s}>", .{name}));
+        for (0..96) |_| try p.feed("<span>");
+        for (0..4) |_| try p.feed("</x-missing></article>");
+        try p.feed(try mem.print(&buf, "inside</{s}>outside", .{name}));
+    }
+    var doc = try p.finish();
+    defer doc.deinit();
+    var it = doc.children(.root);
+    for (names) |name| {
+        var node = it.next().?;
+        try testing.expectEqualStrings(name, doc.element(node).?.name);
+        for (0..96) |_| node = doc.node(node).first_child;
+        try testing.expectEqualStrings("inside", doc.node(doc.node(node).first_child).data.text.items);
+        try testing.expectEqualStrings("outside", doc.node(it.next().?).data.text.items);
+    }
+    try testing.expectEqual(null, it.next());
+}
+
+test "wide html and body merges keep separate names and first values" {
+    try testing.checkAllAllocationFailures(testing.allocator, wideMerges, .{});
+}
+
+fn wideMerges(gpa: Allocator) !void {
+    var p = try init(gpa, .{});
+    defer p.deinit();
+    var buf: [64]u8 = undefined;
+    for (0..48) |i| {
+        try p.feed(try mem.print(&buf, "<html a{d}=h><body a{d}=b>", .{ i, i }));
+    }
+    try p.feed("<html A31=x a32=y A47=z end=1><body a47=z a0=x end=2>");
+    var doc = try p.finish();
+    defer doc.deinit();
+    const html = doc.node(.root).first_child;
+    for ([_]Node.Index{ html, doc.node(html).last_child }, 0..) |id, i| {
+        const attrs = doc.element(id).?.attributes;
+        try testing.expectEqual(49, attrs.len);
+        for (attrs[0..48], 0..) |attr, j| {
+            try testing.expectEqualStrings(try mem.print(&buf, "a{d}", .{j}), attr.name);
+            try testing.expectEqualStrings(if (i == 0) "h" else "b", attr.value);
+        }
+        try testing.expectEqualStrings("end", attrs[48].name);
+        try testing.expectEqualStrings(if (i == 0) "1" else "2", attrs[48].value);
+    }
 }

@@ -23,13 +23,17 @@ Scratch on the gpa, freed by `Parser.deinit`, so the document holds only the
 tree:
 
 - Parser: the open elements, active formatting elements, template modes,
-  attribute scratch, and pending table text. Only a `<template for>` lookup
+  attribute scratch, and pending table text. Deep stack searches summarize
+  HTML tags in a bit set. A search for an unknown tag can also index the
+  document-owned names in that prefix. Only a `<template for>` lookup
   builds the marker index. Its decoded names live in a separate scratch
   arena, so returning a document does not keep them. See
   `results/marker-lookup-20261217.md`.
 - Tokenizer: the input buffer and one `ArrayList` per kind of token data. Each
   is cleared with `clearRetainingCapacity` per token, so allocation stops once
-  they are warm. A token's slices borrow them until the next `next`.
+  they are warm. Tags with over 16 attributes use a reusable hash table of
+  span indices, not slices into the moving byte buffer. A token's slices
+  borrow the buffers until the next `next`.
   `feed` copies the caller's bytes and slides the unconsumed tail to the front.
   `parse` and `parseFragment` instead give `finish` a read-only view of the
   caller's bytes. They leave the tokenizer's input buffer empty. See
@@ -43,7 +47,9 @@ gain attributes later, from stray start tags. The first time a tag adds an
 attribute, `mergeAttributes` moves that element's slice into a growing list
 in the document arena. The parser keeps the two lists' capacities so the
 next merge can append instead of copying the slice again. No other node
-needs the space for a capacity. See `results/attribute-merge-20261217.md`.
+needs the space for a capacity. Merging into 32 or more attributes builds
+a parser-owned name set for that element. See `results/attribute-merge-20261217.md`
+and `results/lookup-scaling-20261217.md`.
 
 ## Text
 

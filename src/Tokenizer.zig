@@ -315,6 +315,7 @@ tag_name: ArrayList(u8),
 self_closing: bool,
 attribute_bytes: ArrayList(u8),
 attribute_spans: ArrayList(AttributeSpan),
+attribute_slots: ArrayList(usize),
 attribute_fate: AttributeFate,
 attributes: ArrayList(Attribute),
 last_start_tag: ArrayList(u8),
@@ -354,6 +355,7 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .self_closing = false,
         .attribute_bytes = .empty,
         .attribute_spans = .empty,
+        .attribute_slots = .empty,
         .attribute_fate = .kept,
         .attributes = .empty,
         .last_start_tag = .empty,
@@ -378,7 +380,7 @@ pub fn deinit(self: *Tokenizer) void {
         &self.tag_name,     &self.attribute_bytes,   &self.attribute_spans,
         &self.attributes,   &self.last_start_tag,    &self.comment,
         &self.doctype_name, &self.doctype_public_id, &self.doctype_system_id,
-        &self.pi_data,      &self.errors,
+        &self.pi_data,      &self.errors,            &self.attribute_slots,
     }) |list| list.deinit(gpa);
     self.* = undefined;
 }
@@ -679,6 +681,7 @@ fn newTag(self: *Tokenizer, kind: TagKind) void {
     self.self_closing = false;
     self.attribute_bytes.clearRetainingCapacity();
     self.attribute_spans.clearRetainingCapacity();
+    self.attribute_slots.clearRetainingCapacity();
     self.attribute_fate = .kept;
 }
 
@@ -712,20 +715,56 @@ fn appendAttributeName(self: *Tokenizer, cp: u21) Allocator.Error!void {
 
 /// Leave the attribute name state: fix the name's end and drop the attribute
 /// when an earlier one has the same name.
-fn finishAttributeName(self: *Tokenizer) void {
+fn finishAttributeName(self: *Tokenizer) Allocator.Error!void {
     const spans = self.attribute_spans.items;
     const current = &spans[spans.len - 1];
     const bytes = self.attribute_bytes.items;
     current.name_end = bytes.len;
-    const name = bytes[current.name_start..current.name_end];
-    for (spans[0 .. spans.len - 1]) |span| {
-        if (!mem.eql(u8, bytes[span.name_start..span.name_end], name)) continue;
-        self.fail(.duplicate_attribute);
-        self.attribute_bytes.shrinkRetainingCapacity(current.name_start);
-        self.attribute_spans.items.len -= 1;
-        self.attribute_fate = .dropped;
-        return;
+    const previous = spans[0 .. spans.len - 1];
+    if (previous.len < 16) {
+        const name = bytes[current.name_start..current.name_end];
+        for (previous) |span| {
+            if (mem.eql(u8, bytes[span.name_start..span.name_end], name)) break;
+        } else return;
+    } else if (try self.indexAttributeName()) return;
+
+    self.fail(.duplicate_attribute);
+    self.attribute_bytes.shrinkRetainingCapacity(current.name_start);
+    self.attribute_spans.items.len -= 1;
+    self.attribute_fate = .dropped;
+}
+
+/// Build the index only for wide tags. Keep it at most half full, clearing
+/// only the slots this tag needs even if a previous tag was much wider.
+fn indexAttributeName(self: *Tokenizer) Allocator.Error!bool {
+    const count = self.attribute_spans.items.len;
+    const slots = &self.attribute_slots;
+    if (count > slots.items.len / 2) {
+        try slots.resize(self.gpa, @max(64, slots.items.len * 2));
+        @memset(slots.items, 0);
+        for (0..count - 1) |i| {
+            const inserted = self.insertAttributeName(i);
+            assert(inserted);
+        }
     }
+    return self.insertAttributeName(count - 1);
+}
+
+/// Store one-based span indices, since both spans and bytes can move.
+fn insertAttributeName(self: *Tokenizer, index: usize) bool {
+    const spans = self.attribute_spans.items;
+    const bytes = self.attribute_bytes.items;
+    const slots = self.attribute_slots.items;
+    const span = spans[index];
+    const name = bytes[span.name_start..span.name_end];
+    const mask = slots.len - 1;
+    var slot = @as(usize, @truncate(std.hash.Wyhash.hash(0, name))) & mask;
+    while (slots[slot] != 0) : (slot = (slot + 1) & mask) {
+        const other = spans[slots[slot] - 1];
+        if (mem.eql(u8, bytes[other.name_start..other.name_end], name)) return false;
+    }
+    slots[slot] = index + 1;
+    return true;
 }
 
 fn appendAttributeValue(self: *Tokenizer, cp: u21) Allocator.Error!void {
@@ -1214,11 +1253,11 @@ fn attributeName(self: *Tokenizer) Allocator.Error!Progress {
     const c = self.peek() orelse return .need_input;
     switch (c.cp) {
         '\t', '\n', 0x0C, ' ', '/', '>', eof => {
-            self.finishAttributeName();
+            try self.finishAttributeName();
             self.state = .after_attribute_name;
         },
         '=' => {
-            self.finishAttributeName();
+            try self.finishAttributeName();
             self.advance(c);
             self.state = .before_attribute_value;
         },
@@ -2277,6 +2316,37 @@ test "dropped attributes leave the preceding value intact" {
     const end = (try tokenizer.next()).?.end_tag;
     try testing.expect(end.self_closing);
     try testing.expectEqualDeep(@as([]const Attribute, &.{.{ .name = "x", .value = "one" }}), end.attributes);
+}
+
+test "wide tags keep the first attribute across index growth and bytewise feeds" {
+    try testing.checkAllAllocationFailures(testing.allocator, tokenizeWideTags, .{});
+}
+
+fn tokenizeWideTags(gpa: Allocator) !void {
+    var t: Tokenizer = .init(gpa, .{ .errors = .collect });
+    defer t.deinit();
+    const input = "<x a=first b c d e f g h i j k l m n o p\nA='&amp;' q r s t u v w x y z 0 1 2 3 4 5=last\n5 6\nA>";
+    for (0..input.len - 1) |i| {
+        try t.feed(input[i..][0..1]);
+        try testing.expectEqual(null, try t.next());
+    }
+    try t.feed("><x a><x a b c d e f g h i j k l m n o p q=new>");
+    const attrs = (try t.next()).?.start_tag.attributes;
+    try testing.expectEqual(33, attrs.len);
+    for (attrs, "abcdefghijklmnopqrstuvwxyz0123456") |attr, letter| {
+        try testing.expectEqualStrings(&.{letter}, attr.name);
+    }
+    try testing.expectEqualStrings("first", attrs[0].value);
+    try testing.expectEqualStrings("last", attrs[31].value);
+    try testing.expectEqual(1, (try t.next()).?.start_tag.attributes.len);
+    const next_attrs = (try t.next()).?.start_tag.attributes;
+    try testing.expectEqual(17, next_attrs.len);
+    try testing.expectEqualStrings("new", next_attrs[16].value);
+    try testing.expectEqualSlices(ParseError, &.{
+        .{ .code = .duplicate_attribute, .line = 2, .column = 2 },
+        .{ .code = .duplicate_attribute, .line = 3, .column = 2 },
+        .{ .code = .duplicate_attribute, .line = 4, .column = 2 },
+    }, t.errors.items);
 }
 
 test "malformed UTF-8 leaves HTML delimiters for the tokenizer at every split" {

@@ -11,6 +11,7 @@ All notable changes to html are recorded here. The format follows
 
 ### Added
 
+- `Tokenizer` indexes attribute names on wide tags to detect duplicates. `Parser` avoids repeated scans when merging many `html` or `body` attributes, ignoring unmatched end tags on deep stacks, and patching consecutive markers with the same name.
 - `Parser.Options.max_input_bytes` and `Tokenizer.Options.max_input_bytes` cap total input bytes for documents, fragments and token streams. `parse`, `parseFragment` and both `feed` methods can now return `error.InputTooLarge`. The default is unlimited.
 - `parse` and `parseFragment` no longer allocate a second buffer for the entire input. The returned `Document` still owns its strings.
 - `Parser` no longer copies attributes from end tags. `Tokenizer` still returns them and reports `end_tag_with_attributes`.

@@ -353,6 +353,12 @@ test "a patch appends when a nested template removes its marker" {
         \\| "AB"
         \\| "ZC"
     );
+    // Only the next patch after the removal advances to the second marker.
+    try expectTree("div", "<?marker name='p'><?marker name='p'>Z" ++
+        "<template for=p>A<template for=p>B</template>C</template><template for=p>D</template>",
+        \\| "ABD"
+        \\| "ZC"
+    );
 }
 
 test "a patch uses the target namespace until the template closes" {
