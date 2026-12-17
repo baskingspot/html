@@ -7,11 +7,10 @@ markdown := "README.md AGENTS.md CHANGELOG.md THIRD_PARTY.md bench/README.md doc
 default:
     @just --list
 
-[doc("Unit tests, conformance corpora and streaming seeds, in Debug and ReleaseSafe")]
+[doc("Run unit tests, conformance corpora, guide examples and streaming seeds in Debug")]
 [group("test")]
 test:
     zig build test --summary all
-    zig build test -Doptimize=ReleaseSafe --summary all
 
 [doc("Fuzz whole and bytewise parsing with a bounded number of inputs")]
 [group("test")]

@@ -170,7 +170,7 @@ Callers that build a tree need to put the tokenizer into the text states by hand
 
 For an unfinished processing instruction such as `<?a a`, the tokenizer reports `eof_in_processing_instruction` at the end of input (column 6). [Sixteen tests](https://github.com/html5lib/html5lib-tests/issues/202) put that error at the end of the target (column 4). Three other tests expect a retired error code for `<?`, and one expects two errors at the same position in the opposite order.
 
-A case whose expectations contradict the standard or the rest of the corpus goes in `known_divergences` in `test/tokenizer.zig` or `test/tree.zig`, with the reason. The test fails when a listed case starts passing, so the list cannot outlive the problem.
+Full runs check the file lists, run counts, and identities of skipped and divergent cases. Each entry in `known_divergences` in `test/tokenizer.zig` or `test/tree.zig` specifies the exact result the parser should produce instead. The test fails if that result changes, even if it now matches the corpus.
 
 # Limits
 

@@ -1,3 +1,3 @@
 .{
-    .paths = .{ "build.zig", "src", "test/tokenizer.zig", "test/tree.zig", "test/stream.zig", "bench/zig" },
+    .paths = .{ "build.zig", "src", "test/corpus.zig", "test/tokenizer.zig", "test/tree.zig", "test/stream.zig", "bench/zig" },
 }

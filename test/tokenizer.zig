@@ -20,19 +20,13 @@ const unicode = std.unicode;
 const html = @import("html");
 const Tokenizer = html.Tokenizer;
 
+const suite = @import("corpus.zig");
+
 const corpus = "test/html5lib-tests/tokenizer";
 const max_file_size = 16 * 1024 * 1024;
 const max_reports = 25;
 
-/// Every file but `xmlViolation.test`, whose expectations assume the
-/// "coercing an HTML DOM into an infoset" tweaks, which are not tokenizing.
-const files = [_][]const u8{
-    "contentModelFlags.test",       "domjs.test",         "entities.test",
-    "escapeFlag.test",              "namedEntities.test", "numericEntities.test",
-    "pendingSpecChanges.test",      "test1.test",         "test2.test",
-    "test3.test",                   "test4.test",         "unicodeChars.test",
-    "unicodeCharsProblematic.test",
-};
+const Lines = []const []const u8;
 
 /// Where the corpus contradicts the standard or itself, check the exact
 /// errors we expect instead. Match the input, since test3.test repeats
@@ -83,6 +77,14 @@ const invalid_target = "invalid-first-character-of-processing-instruction-target
 const unexpected_question_mark = "expects unexpected-question-mark-instead-of-tag-name, " ++
     "a code the standard dropped when `<?` began opening a processing instruction";
 
+/// These double-escaped inputs contain lone surrogates, not UTF-8 scalars.
+const surrogates = [_]struct { description: []const u8, input: []const u8 }{
+    .{ .description = "Invalid Unicode character U+DFFF", .input = "\\uDFFF" },
+    .{ .description = "Invalid Unicode character U+D800", .input = "\\uD800" },
+    .{ .description = "Invalid Unicode character U+DFFF with valid preceding character", .input = "a\\uDFFF" },
+    .{ .description = "Invalid Unicode character U+D800 with valid following character", .input = "\\uD800a" },
+};
+
 const Feed = enum { whole, bytewise };
 
 const Stats = struct {
@@ -93,6 +95,7 @@ const Stats = struct {
     stream_failures: u32 = 0,
     known: u32 = 0,
     seen: [known_divergences.len]u32 = @splat(0),
+    seen_surrogates: [surrogates.len]bool = @splat(false),
     stale: u32 = 0,
     reports: u32 = 0,
 };
@@ -106,23 +109,20 @@ const Output = struct {
 
 test "the html5lib-tests tokenizer corpus" {
     var stats: Stats = .{};
-    for (files) |file| {
+    var options: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer options.deinit();
+    const selection = try suite.Selection.init(options.allocator());
+    for (try selection.files(corpus, ".test")) |file| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
         const path = try a.print("{s}/{s}", .{ corpus, file });
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
         const root = try json.parseFromSliceLeaky(json.Value, a, bytes, .{});
-        for (root.object.get("tests").?.array.items) |case| {
-            try runCase(a, file, case.object, &stats);
+        for (root.object.get("tests").?.array.items, 1..) |case, ordinal| {
+            if (!selection.matches(ordinal)) continue;
+            try runCase(a, file, ordinal, case.object, &stats);
         }
-    }
-    for (known_divergences, stats.seen) |known, seen| {
-        if (seen == known.runs) continue;
-        stats.stale += 1;
-        std.debug.print("{s}: expected {d} runs of \"{f}\", found {d}\n", .{
-            known.file, known.runs, std.zig.fmtString(known.input), seen,
-        });
     }
     std.debug.print(
         "html5lib tokenizer: {d} runs, {d} skipped, {d} token failures, {d} error failures, " ++
@@ -132,56 +132,81 @@ test "the html5lib-tests tokenizer corpus" {
             stats.stream_failures, stats.known,   stats.stale,
         },
     );
-    try testing.expect(stats.runs > 0);
+    if (!selection.replay) {
+        for (known_divergences, stats.seen) |known, seen| {
+            if (seen == known.runs) continue;
+            std.debug.print("{s}: expected {d} runs of \"{f}\", found {d}\n", .{
+                known.file, known.runs, std.zig.fmtString(known.input), seen,
+            });
+            return error.DivergenceCountMismatch;
+        }
+        for (surrogates, stats.seen_surrogates) |entry, seen| if (!seen) {
+            std.debug.print("missing surrogate: {s}\n", .{entry.description});
+            return error.MissingSurrogate;
+        };
+    }
+    try selection.check(stats.runs, 7045);
     const failures = stats.token_failures + stats.error_failures + stats.stream_failures + stats.stale;
     if (failures != 0) return error.CorpusMismatch;
 }
 
-fn runCase(a: Allocator, file: []const u8, case: json.ObjectMap, stats: *Stats) !void {
+fn runCase(a: Allocator, file: []const u8, ordinal: usize, case: json.ObjectMap, stats: *Stats) !void {
     const description = case.get("description").?.string;
     const double_escaped = if (case.get("doubleEscaped")) |v| v.bool else false;
-    const input = try decodeTestString(a, case.get("input").?.string, double_escaped) orelse {
-        stats.skipped += 1; // A lone surrogate cannot be written as UTF-8.
-        return;
-    };
-    const expected = try expectedOutput(a, case, double_escaped);
+    const raw = case.get("input").?.string;
     const last_start_tag = if (case.get("lastStartTag")) |v| v.string else null;
     const default_states: []const json.Value = &.{.{ .string = "Data state" }};
     const states = if (case.get("initialStates")) |v| v.array.items else default_states;
+    const input = try decodeTestString(a, raw, double_escaped) orelse {
+        if (mem.eql(u8, file, "unicodeCharsProblematic.test") and states.len == 1 and
+            mem.eql(u8, states[0].string, "Data state"))
+        {
+            for (surrogates, &stats.seen_surrogates) |entry, *seen| {
+                if (!mem.eql(u8, description, entry.description) or !mem.eql(u8, raw, entry.input)) continue;
+                if (seen.*) break;
+                seen.* = true;
+                stats.skipped += 1;
+                return;
+            }
+        }
+        std.debug.print("{s}:{d}: unexpected or duplicate surrogate: {s} \"{f}\"\n", .{
+            file, ordinal, description, std.zig.fmtString(raw),
+        });
+        return error.UnexpectedSurrogate;
+    };
+    const expected = try expectedOutput(a, case, double_escaped);
 
     for (states) |state_name| {
         const state = textState(state_name.string);
-        const name = state_name.string;
-        errdefer std.debug.print("{s}: {s} [{s}]\n", .{ file, description, name });
+        const context: Context = .{
+            .file = file,
+            .ordinal = ordinal,
+            .description = description,
+            .input = input,
+            .state = state_name.string,
+        };
+        errdefer _ = context.report(stats, "case failed");
         stats.runs += 1;
         const whole = try tokenize(a, input, state, last_start_tag, .whole);
         const bytewise = try tokenize(a, input, state, last_start_tag, .bytewise);
-        if (!sameLines(whole.tokens, expected.tokens)) {
+        if (context.diff(stats, "tokens", expected.tokens, whole.tokens)) {
             stats.token_failures += 1;
-            report(stats, file, description, name, "tokens", expected.tokens, whole.tokens);
         }
-        const errors = for (known_divergences, 0..) |known, i| {
-            if (!mem.eql(u8, known.file, file) or !mem.eql(u8, known.input, input)) continue;
-            stats.seen[i] += 1;
-            if (sameLines(whole.errors, expected.errors)) {
+        if (context.divergence(stats)) |pinned| {
+            if (firstDifference(expected.errors, whole.errors) == null) {
                 stats.stale += 1;
-                report(stats, file, description, name, "stale divergence", expected.errors, whole.errors);
-                break expected.errors;
+                _ = context.report(stats, "stale divergence: errors match the corpus");
+            } else if (context.diff(stats, "known divergence errors", pinned, whole.errors)) {
+                stats.error_failures += 1;
+            } else {
+                stats.known += 1;
             }
-            stats.known += 1;
-            break known.errors;
-        } else expected.errors;
-        if (!sameLines(whole.errors, errors)) {
+        } else if (context.diff(stats, "errors", expected.errors, whole.errors)) {
             stats.error_failures += 1;
-            report(stats, file, description, name, "errors", errors, whole.errors);
         }
-        if (!sameLines(whole.tokens, bytewise.tokens)) {
-            stats.stream_failures += 1;
-            report(stats, file, description, name, "bytewise tokens", whole.tokens, bytewise.tokens);
-        } else if (!sameLines(whole.errors, bytewise.errors)) {
-            stats.stream_failures += 1;
-            report(stats, file, description, name, "bytewise errors", whole.errors, bytewise.errors);
-        }
+        const tokens_differ = context.diff(stats, "bytewise tokens", whole.tokens, bytewise.tokens);
+        const errors_differ = context.diff(stats, "bytewise errors", whole.errors, bytewise.errors);
+        if (tokens_differ or errors_differ) stats.stream_failures += 1;
     }
 }
 
@@ -362,25 +387,48 @@ fn textState(name: []const u8) Tokenizer.TextState {
     std.debug.panic("unknown initial state {s}", .{name});
 }
 
-fn sameLines(x: []const []const u8, y: []const []const u8) bool {
-    if (x.len != y.len) return false;
-    for (x, y) |l, r| if (!mem.eql(u8, l, r)) return false;
-    return true;
+fn firstDifference(x: Lines, y: Lines) ?usize {
+    const n = @min(x.len, y.len);
+    for (0..n) |i| if (!mem.eql(u8, x[i], y[i])) return i;
+    return if (x.len == y.len) null else n;
 }
 
-fn report(
-    stats: *Stats,
+const Context = struct {
     file: []const u8,
+    ordinal: usize,
     description: []const u8,
+    input: []const u8,
     state: []const u8,
-    what: []const u8,
-    expected: []const []const u8,
-    actual: []const []const u8,
-) void {
-    stats.reports += 1;
-    if (stats.reports > max_reports) return;
-    std.debug.print("\n{s}: {s} [{s}] {s} differ\n  expected:\n", .{ file, description, state, what });
-    for (expected) |line| std.debug.print("    {s}\n", .{line});
-    std.debug.print("  actual:\n", .{});
-    for (actual) |line| std.debug.print("    {s}\n", .{line});
-}
+
+    fn divergence(self: Context, stats: *Stats) ?Lines {
+        if (!mem.eql(u8, self.state, "Data state")) return null;
+        for (known_divergences, &stats.seen) |entry, *seen| {
+            if (!mem.eql(u8, entry.file, self.file) or !mem.eql(u8, entry.input, self.input)) continue;
+            seen.* += 1;
+            return entry.errors;
+        }
+        return null;
+    }
+
+    fn diff(self: Context, stats: *Stats, what: []const u8, expected: Lines, actual: Lines) bool {
+        const i = firstDifference(expected, actual) orelse return false;
+        if (self.report(stats, what)) {
+            std.debug.print("  first difference at line {d}\n  expected: {s}\n  actual:   {s}\n", .{
+                i + 1,
+                if (i < expected.len) expected[i] else "<end>",
+                if (i < actual.len) actual[i] else "<end>",
+            });
+        }
+        return true;
+    }
+
+    fn report(self: Context, stats: *Stats, what: []const u8) bool {
+        if (stats.reports >= max_reports) return false;
+        stats.reports += 1;
+        std.debug.print("\n{s}:{d}: {s} [{s}] {s}\n  input: \"{f}\"\n  zig build test-tokenizer -Dcase={s}:{d}\n", .{
+            self.file,                     self.ordinal, self.description, self.state, what,
+            std.zig.fmtString(self.input), self.file,    self.ordinal,
+        });
+        return true;
+    }
+};

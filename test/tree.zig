@@ -23,38 +23,66 @@ const Document = html.Document;
 const Node = html.Node;
 const Parser = html.Parser;
 
+const suite = @import("corpus.zig");
+
 const corpus = "test/wpt-tree-construction";
 const max_file_size = 16 * 1024 * 1024;
 const max_reports = 25;
 
-/// Cases whose expected tree needs more than tree construction. Each must
-/// still fail, so the list cannot outlive the problem.
-const known_divergences = [_]struct { file: []const u8, data: []const u8, reason: []const u8 }{
+/// §4.10 clones the selected option's children into `selectedcontent` when
+/// popping an `option`. Without DOM selectedness only this empty subtree is
+/// allowed to differ. Pin the rest of each tree independently of the fixture.
+const empty_selectedcontent =
+    \\| <html>
+    \\|   <head>
+    \\|   <body>
+    \\|     <select>
+    \\|       <button>
+    \\|         <selectedcontent>
+    \\|       <option>
+;
+
+const known_divergences = [_]struct { file: []const u8, data: []const u8, tree: []const u8 }{
     .{
         .file = "webkit02.dat",
         .data = "<select><button><selectedcontent></button><option>X",
-        .reason = selectedcontent,
+        .tree = empty_selectedcontent ++ "\n|         \"X\"",
     },
     .{
         .file = "webkit02.dat",
         .data = "<select><button><selectedcontent></button><option>x<i>i<b>ib</i>b",
-        .reason = selectedcontent,
+        .tree = empty_selectedcontent ++ "\n" ++
+            \\|         "x"
+            \\|         <i>
+            \\|           "i"
+            \\|           <b>
+            \\|             "ib"
+            \\|         <b>
+            \\|           "b"
+        ,
     },
     .{
         .file = "webkit02.dat",
         .data = "<select><button><selectedcontent></button><option>X<option>Y",
-        .reason = selectedcontent,
+        .tree = empty_selectedcontent ++ "\n" ++
+            \\|         "X"
+            \\|       <option>
+            \\|         "Y"
+        ,
     },
     .{
         .file = "webkit02.dat",
         .data = "<select><button><selectedcontent></button><option>X<option selected>Y",
-        .reason = selectedcontent,
+        .tree = empty_selectedcontent ++ "\n" ++
+            \\|         "X"
+            \\|       <option>
+            \\|         selected=""
+            \\|         "Y"
+        ,
     },
 };
 
-const selectedcontent = "expects the selected option's children cloned into `selectedcontent`, which " ++
-    "§4.10 runs when the parser pops an `option` and which needs the DOM's option selectedness";
-
+const both = [_]Parser.Scripting{ .enabled, .disabled };
 const Feed = enum { whole, bytewise };
 
 const Stats = struct {
@@ -62,8 +90,9 @@ const Stats = struct {
     tree_failures: u32 = 0,
     stream_failures: u32 = 0,
     known: u32 = 0,
-    seen: [known_divergences.len]bool = @splat(false),
     stale: u32 = 0,
+    hits: [known_divergences.len][both.len]u32 = @splat(@splat(0)),
+    coverage_failures: u32 = 0,
     reports: u32 = 0,
 };
 
@@ -81,24 +110,44 @@ test "the web-platform-tests tree construction corpus" {
     const a = arena.allocator();
 
     var stats: Stats = .{};
-    for (try datFiles(a)) |file| {
+    const selection = try suite.Selection.init(a);
+    for (try selection.files(corpus, ".dat")) |file| {
         const path = try a.print("{s}/{s}", .{ corpus, file });
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
         var cases: Cases = .{ .rest = bytes };
-        while (cases.next()) |case| try runCase(a, file, case, &stats);
+        var ordinal: usize = 0;
+        while (cases.next()) |case| {
+            ordinal += 1;
+            if (!selection.matches(ordinal)) continue;
+            try runCase(a, file, ordinal, case, &stats);
+            if (selection.replay) break;
+        }
     }
-    for (known_divergences, stats.seen) |known, seen| {
-        if (seen) continue;
-        stats.stale += 1;
-        std.debug.print("{s}: missing divergence: {s}\n", .{ known.file, known.data });
-    }
+    if (!selection.replay) checkCoverage(&stats);
     std.debug.print(
         "wpt tree construction: {d} runs, {d} tree failures, {d} streaming differences, " ++
-            "{d} known divergences, {d} stale divergences\n",
-        .{ stats.runs, stats.tree_failures, stats.stream_failures, stats.known, stats.stale },
+            "{d} known divergences, {d} stale divergences, {d} divergence coverage failures\n",
+        .{ stats.runs, stats.tree_failures, stats.stream_failures, stats.known, stats.stale, stats.coverage_failures },
     );
-    try testing.expect(stats.runs > 0);
-    if (stats.tree_failures + stats.stream_failures + stats.stale != 0) return error.CorpusMismatch;
+    try selection.check(stats.runs, 3898);
+    if (stats.tree_failures + stats.stream_failures + stats.stale + stats.coverage_failures != 0) {
+        return error.CorpusMismatch;
+    }
+}
+
+fn checkCoverage(stats: *Stats) void {
+    for (known_divergences, stats.hits) |known, hits| {
+        for (both) |scripting| {
+            const count = hits[@backingInt(scripting)];
+            if (count == 1) continue;
+            stats.coverage_failures += 1;
+            stats.reports += 1;
+            if (stats.reports > max_reports) continue;
+            std.debug.print("\n{s}: expected one divergence, found {d}, scripting {t}, input \"{f}\"\n", .{
+                known.file, count, scripting, std.zig.fmtString(known.data),
+            });
+        }
+    }
 }
 
 test "a described case does not hide the following cases" {
@@ -179,24 +228,6 @@ fn expectFragment(context: []const u8, data: []const u8, expected: []const u8) !
     }
 }
 
-/// Every `.dat` file in the corpus, sorted so reports come in a stable order.
-fn datFiles(a: Allocator) ![]const []const u8 {
-    const io = testing.io;
-    var dir = try std.Io.Dir.cwd().openDir(io, corpus, .{ .iterate = true });
-    defer dir.close(io);
-    var names: ArrayList([]const u8) = .empty;
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (mem.endsWith(u8, entry.name, ".dat")) try names.append(a, try a.dupe(u8, entry.name));
-    }
-    mem.sort([]const u8, names.items, {}, lessThan);
-    return names.items;
-}
-
-fn lessThan(_: void, x: []const u8, y: []const u8) bool {
-    return mem.lessThan(u8, x, y);
-}
-
 /// The cases of one `.dat` file. A case starts at a `#data` or
 /// `#description` line after a blank line, since a text node in a tree dump
 /// can hold blank lines of its own.
@@ -240,54 +271,80 @@ fn parseCase(chunk: []const u8) Case {
     return case;
 }
 
-fn runCase(a: Allocator, file: []const u8, case: Case, stats: *Stats) !void {
-    const both = [_]Parser.Scripting{ .enabled, .disabled };
+fn runCase(a: Allocator, file: []const u8, ordinal: usize, case: Case, stats: *Stats) !void {
     const modes: []const Parser.Scripting = if (case.scripting) |s| &.{s} else &both;
-    const diverges = for (known_divergences, 0..) |known, i| {
-        if (case.fragment == null and mem.eql(u8, known.file, file) and mem.eql(u8, known.data, case.data)) {
-            stats.seen[i] = true;
-            break true;
-        }
-    } else false;
     for (modes) |scripting| {
         stats.runs += 1;
-        errdefer std.debug.print("{s}: scripting {t}\n#data\n{s}\n", .{ file, scripting, case.data });
-        const whole = try build(a, case, scripting, .whole);
-        const bytewise = try build(a, case, scripting, .bytewise);
-        const matches = mem.eql(u8, whole.tree, case.expected);
-        if (diverges) {
+        errdefer std.debug.print("scripting {t}, input \"{f}\"\nreplay: zig build test-tree -Dcase={s}:{d}\n", .{
+            scripting, std.zig.fmtString(case.data), file, ordinal,
+        });
+        const full = try build(a, case, scripting, .whole);
+        const split = try build(a, case, scripting, .bytewise);
+        try testing.expectEqual(full.mode, split.mode);
+        const whole = full.tree;
+        const bytewise = split.tree;
+        const matches = mem.eql(u8, whole, case.expected);
+        if (knownDivergence(file, case)) |i| {
+            stats.hits[i][@backingInt(scripting)] += 1;
+            const pinned = known_divergences[i].tree;
             if (matches) {
                 stats.stale += 1;
-                report(stats, file, case, scripting, "stale divergence", whole.tree);
+                report(stats, file, ordinal, case, scripting, "stale divergence (matches WPT)", pinned, whole);
+            } else if (!mem.eql(u8, pinned, whole)) {
+                stats.tree_failures += 1;
+                report(stats, file, ordinal, case, scripting, "changed divergence", pinned, whole);
             } else {
                 stats.known += 1;
             }
         } else if (!matches) {
             stats.tree_failures += 1;
-            report(stats, file, case, scripting, "tree", whole.tree);
+            report(stats, file, ordinal, case, scripting, "tree mismatch", case.expected, whole);
         }
-        if (!mem.eql(u8, whole.tree, bytewise.tree)) {
+        if (!mem.eql(u8, whole, bytewise)) {
             stats.stream_failures += 1;
-            report(stats, file, case, scripting, "bytewise", bytewise.tree);
+            report(stats, file, ordinal, case, scripting, "bytewise mismatch against whole", whole, bytewise);
         }
-        try testing.expectEqual(whole.mode, bytewise.mode);
     }
+}
+
+fn knownDivergence(file: []const u8, case: Case) ?usize {
+    if (case.fragment != null) return null;
+    for (known_divergences, 0..) |known, i| {
+        if (mem.eql(u8, known.file, file) and mem.eql(u8, known.data, case.data)) return i;
+    }
+    return null;
 }
 
 fn report(
     stats: *Stats,
     file: []const u8,
+    ordinal: usize,
     case: Case,
     scripting: Parser.Scripting,
     what: []const u8,
+    expected: []const u8,
     actual: []const u8,
 ) void {
     stats.reports += 1;
     if (stats.reports > max_reports) return;
     std.debug.print(
-        "\n{s}: {s} mismatch, scripting {t}, fragment {?s}\n#data\n{s}\n#expected\n{s}\n#actual\n{s}\n",
-        .{ file, what, scripting, case.fragment, case.data, case.expected, actual },
+        "\n{s}:{d}: {s}, scripting {t}, fragment {?s}\ninput: \"{f}\"\n" ++
+            "replay: zig build test-tree -Dcase={s}:{d}\n",
+        .{ file, ordinal, what, scripting, case.fragment, std.zig.fmtString(case.data), file, ordinal },
     );
+    var left = mem.splitScalar(u8, expected, '\n');
+    var right = mem.splitScalar(u8, actual, '\n');
+    var number: usize = 1;
+    while (true) : (number += 1) {
+        const want = left.next();
+        const got = right.next();
+        if (want == null and got == null) return;
+        if (want != null and got != null and mem.eql(u8, want.?, got.?)) continue;
+        std.debug.print("first differing line {d}:\nexpected: {s}\nactual:   {s}\n", .{
+            number, want orelse "<EOF>", got orelse "<EOF>",
+        });
+        return;
+    }
 }
 
 const Output = struct { tree: []const u8, mode: Document.Mode };

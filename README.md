@@ -62,6 +62,10 @@ just ci
 
 Direnv loads the dev shell from `.envrc`, which provides the toolchain and the site tools. `just` lists the recipes, and `just ci` runs what CI runs: the tests, lint, and the site build. `just guide` serves the guide with live reload, and `just doc` builds the whole site into `zig-out/site/html/`.
 
+`just test` runs all five suites once in Debug. To run one, use `zig build test-unit`, `zig build test-tokenizer`, `zig build test-tree`, `zig build test-examples`, or `zig build test-stream`.
+
+Corpus failures print a replay command, for example `zig build test-tree -Dcase=tests1.dat:2` or `zig build test-tokenizer -Dcase=test1.test:1`. The number counts cases from 1 within the pinned file, before expanding initial states or scripting modes. Replay keeps both whole and bytewise feeds.
+
 `just test` replays the streaming seeds. `just fuzz` mutates them with Zig's fuzzer and checks that feeding one byte at a time preserves tokens, parse errors and trees. Use `just fuzz 100K` for a longer run.
 
 `just bench-compare` times this parser against Go's x/net/html and Rust's html5ever on a pinned corpus of real pages; `bench/README.md` has the method.
