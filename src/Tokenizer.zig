@@ -1469,7 +1469,7 @@ fn markupDeclarationOpen(self: *Tokenizer) Allocator.Error!Progress {
     }
     // Look at the next character first, so its input stream errors come
     // before this one, which is reported at the same position.
-    _ = self.peek();
+    _ = self.peek() orelse return .need_input;
     self.fail(.incorrectly_opened_comment);
     try self.newComment("");
     self.state = .bogus_comment;
@@ -2247,6 +2247,22 @@ test "a token split across feeds waits for the rest" {
     tokenizer.finish();
     try testing.expectEqual(.eof, try tokenizer.next());
     try testing.expectEqual(.eof, try tokenizer.next());
+}
+
+test "the input error after <! precedes the comment error at every split" {
+    const input = "<!\u{FDD0}>";
+    for (0..input.len) |cut| {
+        var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+        defer tokenizer.deinit();
+        try tokenizer.feed(input[0..cut]);
+        try testing.expectEqual(null, try tokenizer.next());
+        try tokenizer.feed(input[cut..]);
+        try testing.expectEqualStrings("\u{FDD0}", (try tokenizer.next()).?.comment);
+        try testing.expectEqualSlices(ParseError, &.{
+            .{ .code = .noncharacter_in_input_stream, .line = 1, .column = 3 },
+            .{ .code = .incorrectly_opened_comment, .line = 1, .column = 3 },
+        }, tokenizer.errors.items);
+    }
 }
 
 test "named references are ready as soon as the semicolon arrives" {
