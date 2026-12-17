@@ -41,7 +41,7 @@ x/net/html refuses documents nested deeper than 512 elements. The check accepts 
 
 ## Method
 
-`just bench-compare [ROUNDS]` (default 10) builds the three arms, checks equivalence, then runs ROUNDS rounds. A round runs each arm once, in an order that rotates each round, so drift on the machine lands on every arm alike. Every run is pinned with `taskset` to the last core, which also makes Go's runtime use one processor. `benchstat` then compares the arms' rows with the Zig arm as the base. Everything lands in `zig-out/bench-compare/`: the raw output, the check tables, and `benchstat.txt`.
+`just bench-compare [ROUNDS]` (default 10) builds the three arms, checks equivalence, then runs the requested number of rounds. Choose a positive integer. Each round runs each arm once, in rotating order, so drift on the machine lands on every arm alike. The recipe pins all timings to the last CPU in the process's Linux affinity mask with `taskset` and sets `GOMAXPROCS=1` for Go. `benchstat` then compares the arms' rows with the Zig arm as the base. Everything lands in `zig-out/bench-compare/`: the raw output, the check tables, and `benchstat.txt`.
 
 `just bench` runs the Zig arm alone. Include the parent benchmark in testingx's filter: `just bench --count=10 --filter=Parse/wikipedia`. Only this recipe honors `TESTINGX_BENCH_*` settings. The comparison needs all the rows in Go benchmark format.
 

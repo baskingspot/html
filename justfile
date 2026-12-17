@@ -104,6 +104,11 @@ bench *ARGS: bench-corpus
 bench-compare ROUNDS="10": bench-corpus
     #!/usr/bin/env bash
     set -euo pipefail
+    rounds={{ quote(ROUNDS) }}
+    if [[ ! $rounds =~ ^[1-9][0-9]*$ ]]; then
+        echo 'bench-compare: ROUNDS must be a positive integer' >&2
+        exit 1
+    fi
     out=zig-out/bench-compare
     rm -rf "$out" && mkdir -p "$out"
     zig build bench-install
@@ -129,10 +134,11 @@ bench-compare ROUNDS="10": bench-corpus
     paste "$out"/check-{zig,go,rust}.txt | awk -F'\t' '{
         print $1 "\n  zig  " $2 "\n  go   " (NF == 5 ? $3 : $4) "\n  rust " $NF
     }'
-    # The last core, and one round of each arm at a time in a rotating order,
-    # so drift on the machine lands on every arm alike.
-    core=$(( $(nproc) - 1 ))
-    for round in $(seq 0 $(( {{ ROUNDS }} - 1 ))); do
+    # The allowed CPUs need not start at zero or be contiguous.
+    core=$(awk -F'[-,[:space:]]+' '/^Cpus_allowed_list:/ {print $NF}' /proc/self/status)
+    export GOMAXPROCS=1
+    # Rotate the arms so drift on the machine lands on every arm alike.
+    for ((round=0; round<rounds; round++)); do
         for i in 0 1 2; do
             arm=${arms[$(( (round + i) % 3 ))]}
             taskset -c "$core" zig-out/bin/parse-$arm >> "$out/raw-$arm.txt"
