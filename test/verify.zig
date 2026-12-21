@@ -14,7 +14,7 @@ test "verification throughput" {
 fn measure(name: []const u8, comptime check: fn () anyerror!void) !void {
     const cases = 500;
     try check();
-    const start = std.Io.Timestamp.now(std.testing.io, .awake);
+    const start: std.Io.Timestamp = .now(std.testing.io, .awake);
     for (0..cases) |_| try check();
     const elapsed = start.durationTo(std.Io.Timestamp.now(std.testing.io, .awake));
     const rate = @divTrunc(cases * std.time.ns_per_s, elapsed.toNanoseconds());

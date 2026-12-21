@@ -425,7 +425,7 @@ test "moving subtrees agrees with an ordered list of children per node" {
 
     var lists: [nodes.len]ArrayList(Node.Index) = @splat(.empty);
     defer for (&lists) |*list| list.deinit(testing.allocator);
-    var prng = std.Random.DefaultPrng.init(0x5eed_d0c5);
+    var prng: std.Random.DefaultPrng = .init(0x5eed_d0c5);
     const rand = prng.random();
     for (0..400) |_| {
         const i = rand.intRangeLessThan(usize, 1, nodes.len);

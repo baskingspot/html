@@ -109,7 +109,7 @@ test "the html5lib-tests tokenizer corpus" {
     var stats: Stats = .{};
     var options: std.heap.ArenaAllocator = .init(testing.allocator);
     defer options.deinit();
-    const selection = try suite.Selection.init(options.allocator());
+    const selection: suite.Selection = try .init(options.allocator());
     for (try selection.files(corpus, ".test")) |file| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();

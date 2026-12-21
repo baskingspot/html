@@ -71,7 +71,7 @@ fn parseCurrent(b: *testingx.B) !void {
 fn stream(b: *testingx.B) !void {
     const data = current;
     while (try b.loop()) {
-        var parser = try html.Parser.init(gpa, .{});
+        var parser: html.Parser = try .init(gpa, .{});
         defer parser.deinit();
         var chunks = mem.window(u8, data, 4096, 4096);
         while (chunks.next()) |chunk| try parser.feed(chunk);
@@ -95,7 +95,7 @@ fn fragment(b: *testingx.B) !void {
 fn tokenizerErrors(b: *testingx.B) !void {
     const data = current;
     while (try b.loop()) {
-        var tokenizer = html.Tokenizer.init(gpa, .{ .errors = .collect });
+        var tokenizer: html.Tokenizer = .init(gpa, .{ .errors = .collect });
         defer tokenizer.deinit();
         try tokenizer.feed(data);
         tokenizer.finish();

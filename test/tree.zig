@@ -107,7 +107,7 @@ test "the web-platform-tests tree construction corpus" {
     const a = arena.allocator();
 
     var stats: Stats = .{};
-    const selection = try suite.Selection.init(a);
+    const selection: suite.Selection = try .init(a);
     for (try selection.files(corpus, ".dat")) |file| {
         const path = try a.print("{s}/{s}", .{ corpus, file });
         const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(max_file_size));
