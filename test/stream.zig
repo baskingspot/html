@@ -52,6 +52,11 @@ fn check(_: void, seed: []const u8) !void {
         var doc = try documents.parseBoth(input, context, .{});
         defer doc.deinit();
         try documents.checkLinks(&doc);
+
+        var limited = try documents.parseBoth(input, context, .{ .max_depth = 3, .max_formatting = 1 });
+        defer limited.deinit();
+        try documents.checkLinks(&limited);
+        try documents.checkDepth(&limited, 3);
     }
 
     const selector = if (plan.len == 0) 0 else plan[0];

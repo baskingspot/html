@@ -121,3 +121,17 @@ pub fn checkLinks(doc: *const Document) !void {
     }
     try testing.expectEqual(nodes.len, end);
 }
+
+/// No element is more than `max` levels down, a template's contents included.
+pub fn checkDepth(doc: *const Document, max: usize) !void {
+    return checkDepthIn(doc, .root, max);
+}
+
+fn checkDepthIn(doc: *const Document, parent: Index, left: usize) !void {
+    var children = doc.children(parent);
+    while (children.next()) |child| {
+        const e = doc.element(child) orelse continue;
+        try testing.expect(left > 0);
+        try checkDepthIn(doc, if (e.template_contents != .none) e.template_contents else child, left - 1);
+    }
+}

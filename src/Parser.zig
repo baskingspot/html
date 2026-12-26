@@ -37,6 +37,17 @@ pub const Options = struct {
     scripting: Scripting = .enabled,
     /// Maximum total input bytes, excluding fragment context. Null means unlimited.
     max_input_bytes: ?usize = null,
+    /// Maximum number of elements nested in each other, at least 2, which is `html` and `body`. Null means unlimited.
+    /// As in browsers, an element that would go deeper follows its parent instead.
+    /// Open elements further than this from the innermost one count as closed
+    /// when a tag looks for them, so deep nesting takes linear time.
+    /// A `template` is one level above its contents. At the limit it keeps only their text.
+    max_depth: ?usize = null,
+    /// Maximum number of formatting elements such as `<b>` that the parser reopens after
+    /// a block closes them, counted from the innermost table cell, caption, template or object.
+    /// The oldest are dropped first. Null means unlimited: n unclosed elements
+    /// before n paragraphs make n² nodes.
+    max_formatting: ?usize = null,
 };
 
 pub const Scripting = enum { enabled, disabled };
@@ -143,6 +154,9 @@ const Prefix = struct {
 
 gpa: Allocator,
 scripting: Scripting,
+/// `Options.max_depth` and `max_formatting`, with the largest number for null.
+max_depth: usize,
+max_formatting: usize,
 tokenizer: Tokenizer,
 doc: Document,
 mode: Mode,
@@ -207,9 +221,12 @@ pub fn initFragment(gpa: Allocator, context: Context, options: Options) Allocato
 }
 
 fn initRoot(gpa: Allocator, options: Options, root: enum { document, fragment }) Allocator.Error!Parser {
+    if (options.max_depth) |limit| assert(limit >= 2);
     return .{
         .gpa = gpa,
         .scripting = options.scripting,
+        .max_depth = options.max_depth orelse std.math.maxInt(usize),
+        .max_formatting = options.max_formatting orelse std.math.maxInt(usize),
         .tokenizer = .init(gpa, .{ .max_input_bytes = options.max_input_bytes }),
         .doc = try .init(gpa, switch (root) {
             .document => .document,
@@ -274,8 +291,48 @@ pub fn finish(self: *Parser) Allocator.Error!Document {
     }
     // The end (§13.2.7): pop every open element.
     self.open.clearRetainingCapacity();
+    // Insertion keeps to the limit, but the adoption agency adds levels.
+    if (self.max_depth != std.math.maxInt(usize)) try self.limitDepth();
     self.run = .finished;
     return self.doc;
+}
+
+/// Leave no element more than `max_depth` levels down. The elements inside
+/// one that is as deep as that follow it instead, in order. Inside a
+/// template they are inert, so there they go.
+fn limitDepth(self: *Parser) Allocator.Error!void {
+    const doc = &self.doc;
+    // Contents don't link back to their template.
+    var templates: ArrayList(Node.Index) = .empty;
+    defer templates.deinit(self.gpa);
+    var node = doc.node(.root).first_child;
+    if (node == .none) return;
+    var depth: usize = 1;
+    while (true) {
+        const contents = if (doc.element(node)) |e| e.template_contents else .none;
+        const parent = if (contents != .none) contents else node;
+        if (depth == self.max_depth) {
+            const after = doc.node(node).next_sibling;
+            var children = doc.children(parent);
+            while (children.next()) |child| {
+                if (doc.element(child) == null) continue;
+                doc.remove(child);
+                if (contents == .none) doc.insertBefore(doc.node(node).parent, child, after);
+            }
+        } else if (doc.node(parent).first_child != .none) {
+            if (contents != .none) try templates.append(self.gpa, node);
+            node = doc.node(parent).first_child;
+            depth += 1;
+            continue;
+        }
+        while (doc.node(node).next_sibling == .none) {
+            node = doc.node(node).parent;
+            if (node == .root) return;
+            if (doc.node(node).data == .fragment) node = templates.pop().?;
+            depth -= 1;
+        }
+        node = doc.node(node).next_sibling;
+    }
 }
 
 /// Parse a whole document. The input is borrowed only for this call.
@@ -947,7 +1004,8 @@ fn formStartTag(self: *Parser, t: *const TagToken, rule: enum { body, table }) A
 fn listItemStartTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
     self.frameset_ok = .not_ok;
     var i = self.open.items.len;
-    while (i > 0) {
+    const bottom = self.searchBottom();
+    while (i > bottom) {
         i -= 1;
         const node = self.open.items[i];
         const closes = switch (t.tag) {
@@ -1109,7 +1167,8 @@ fn formEndTag(self: *Parser) void {
 
 fn anyOtherEndTag(self: *Parser, t: *const TagToken) Allocator.Error!void {
     var i = self.open.items.len;
-    while (i > 0) {
+    const bottom = self.searchBottom();
+    while (i > bottom) {
         i -= 1;
         const node = self.open.items[i];
         const e = self.el(node);
@@ -1468,7 +1527,8 @@ fn inCell(self: *Parser, tok: *Token) Allocator.Error!Next {
         },
         .start_tag => |t| switch (t.tag) {
             .caption, .col, .colgroup, .tbody, .td, .tfoot, .th, .thead, .tr => {
-                assert(self.hasInScope(.td, .table) or self.hasInScope(.th, .table));
+                // The cell can be further away than a search goes.
+                assert(self.searchBottom() > 0 or self.hasInScope(.td, .table) or self.hasInScope(.th, .table));
                 self.closeCell();
                 return .reprocess;
             },
@@ -1651,8 +1711,10 @@ fn foreignStartTag(self: *Parser, t: *TagToken) Allocator.Error!void {
 fn foreignEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
     if (self.open.items.len == 1) return .done; // Fragment case.
     const name = tok.end_tag.name;
-    var i = self.open.items.len - 1;
-    while (true) : (i -= 1) {
+    var i = self.open.items.len;
+    const bottom = self.searchBottom();
+    while (i > bottom) {
+        i -= 1;
         const e = self.el(self.open.items[i]);
         if (e.namespace == .html) {
             if (e.tag != .template) return self.step(self.mode, tok);
@@ -1664,6 +1726,7 @@ fn foreignEndTag(self: *Parser, tok: *Token) Allocator.Error!Next {
             return .done;
         }
     }
+    return .done;
 }
 
 /// Adjust MathML or SVG attributes, then foreign attributes, for a token.
@@ -1753,7 +1816,8 @@ fn appropriatePlace(self: *const Parser, target: Node.Index) Location {
     var place: Location = .{ .parent = if (target != .none) target else self.current() };
     if (self.foster == .on and self.isHtmlIn(place.parent, foster_targets)) {
         var i = self.open.items.len;
-        const last = while (i > 0) {
+        const bottom = self.searchBottom();
+        const last = while (i > bottom) {
             i -= 1;
             const node = self.open.items[i];
             if (self.isHtml(node, .template) or self.isHtml(node, .table)) break node;
@@ -1835,8 +1899,15 @@ fn cloneElement(self: *Parser, node: Node.Index) Allocator.Error!Node.Index {
 }
 
 fn insertElement(self: *Parser, element: Node.Index, place: Location) Allocator.Error!Node.Index {
+    var parent = place.parent;
+    // The fragment's root is open but not in the tree.
+    const depth = self.open.items.len - @intFromBool(self.fragment_root != .none);
+    if (depth >= self.max_depth and parent == self.current()) {
+        const outer = self.doc.node(parent).parent;
+        if (outer != .none) parent = outer;
+    }
     try self.open.append(self.gpa, element);
-    self.doc.insertBefore(place.parent, element, place.before);
+    self.doc.insertBefore(parent, element, place.before);
     return element;
 }
 
@@ -1923,8 +1994,15 @@ fn prefixHasName(self: *Parser, name: []const u8) Allocator.Error!bool {
     return p.other.contains(name);
 }
 
+/// Where a search of the stack from the top ends. Only what looks for an
+/// element stops here: what pops down to one already knows it is there.
+fn searchBottom(self: *const Parser) usize {
+    return self.open.items.len -| self.max_depth;
+}
+
 fn openIndex(self: *const Parser, node: Node.Index) ?usize {
-    return mem.findScalarLast(Node.Index, self.open.items, node);
+    const bottom = self.searchBottom();
+    return bottom + (mem.findScalarLast(Node.Index, self.open.items[bottom..], node) orelse return null);
 }
 
 fn removeOpen(self: *Parser, node: Node.Index) void {
@@ -1974,7 +2052,8 @@ fn isScopeBoundary(self: *const Parser, node: Node.Index, scope: Scope) bool {
 /// Whether the stack has an HTML element with this tag in the scope.
 fn hasInScope(self: *Parser, tag: Tag, scope: Scope) bool {
     var i = self.open.items.len;
-    while (i > 0) {
+    const bottom = self.searchBottom();
+    while (i > bottom) {
         i -= 1;
         const node = self.open.items[i];
         if (self.isHtml(node, tag)) return true;
@@ -1990,7 +2069,8 @@ fn hasInScope(self: *Parser, tag: Tag, scope: Scope) bool {
 
 fn hasAnyInScope(self: *Parser, tags: EnumSet(Tag)) bool {
     var i = self.open.items.len;
-    while (i > 0) {
+    const bottom = self.searchBottom();
+    while (i > bottom) {
         i -= 1;
         const node = self.open.items[i];
         if (self.isHtmlIn(node, tags)) return true;
@@ -2002,7 +2082,8 @@ fn hasAnyInScope(self: *Parser, tags: EnumSet(Tag)) bool {
 
 fn hasNodeInScope(self: *const Parser, target: Node.Index) bool {
     var i = self.open.items.len;
-    while (i > 0) {
+    const bottom = self.searchBottom();
+    while (i > bottom) {
         i -= 1;
         const node = self.open.items[i];
         if (node == target) return true;
@@ -2013,7 +2094,8 @@ fn hasNodeInScope(self: *const Parser, target: Node.Index) bool {
 
 fn resetMode(self: *Parser) void {
     var i = self.open.items.len;
-    while (i > 0) {
+    const bottom = self.searchBottom();
+    while (i > bottom) {
         i -= 1;
         const last = i == 0;
         const node = if (last and self.context != .none) self.context else self.open.items[i];
@@ -2042,8 +2124,11 @@ fn resetMode(self: *Parser) void {
 
 // The list of active formatting elements, §13.2.4.3.
 
+/// With `max_formatting` set, only that many entries can follow the last
+/// marker, and no rule needs one from before it.
 fn formattingIndex(self: *const Parser, node: Node.Index) ?usize {
-    return mem.findScalarLast(Node.Index, self.formatting.items, node);
+    const bottom = self.formatting.items.len -| self.max_formatting;
+    return bottom + (mem.findScalarLast(Node.Index, self.formatting.items[bottom..], node) orelse return null);
 }
 
 /// The last element named `name` after the last marker, if any.
@@ -2062,9 +2147,9 @@ fn pushFormatting(self: *Parser, node: Node.Index) Allocator.Error!void {
     var count: u32 = 0;
     var i = self.formatting.items.len;
     while (i > 0) {
-        i -= 1;
-        const entry = self.formatting.items[i];
+        const entry = self.formatting.items[i - 1];
         if (entry == marker) break;
+        i -= 1;
         if (!self.sameFormatting(entry, node)) continue;
         count += 1;
         // The third match from the end is the earliest (Noah's Ark clause).
@@ -2072,6 +2157,11 @@ fn pushFormatting(self: *Parser, node: Node.Index) Allocator.Error!void {
             _ = self.formatting.orderedRemove(i);
             break;
         }
+    }
+    // Without a third match, `i` is the oldest entry after the marker.
+    if (count < 3 and self.formatting.items.len - i >= self.max_formatting) {
+        if (self.max_formatting == 0) return;
+        _ = self.formatting.orderedRemove(i);
     }
     try self.formatting.append(self.gpa, node);
 }
@@ -2467,4 +2557,60 @@ fn wideMerges(gpa: Allocator) !void {
         try testing.expectEqualStrings("end", attrs[48].name);
         try testing.expectEqualStrings(if (i == 0) "1" else "2", attrs[48].value);
     }
+}
+
+/// The tree as text: `div(x)` is a `div` holding the text x.
+fn expectTree(expected: []const u8, input: []const u8, options: Options) !void {
+    var doc = try parseFragment(testing.allocator, input, .init(.html, "div"), options);
+    defer doc.deinit();
+    var actual: ArrayList(u8) = .empty;
+    defer actual.deinit(testing.allocator);
+    try writeTree(&doc, .root, &actual);
+    try testing.expectEqualStrings(expected, actual.items);
+}
+
+fn writeTree(doc: *const Document, parent: Node.Index, out: *ArrayList(u8)) !void {
+    var children = doc.children(parent);
+    while (children.next()) |child| switch (doc.node(child).data) {
+        .element => |e| {
+            try out.print(testing.allocator, "{s}(", .{e.name});
+            try writeTree(doc, if (e.template_contents != .none) e.template_contents else child, out);
+            try out.append(testing.allocator, ')');
+        },
+        .text => |text| try out.appendSlice(testing.allocator, text.items),
+        else => {},
+    };
+}
+
+test "an element past the depth limit follows its parent" {
+    const nested = "a<div>b<p>c<i>d<b>e</b>f</i>g</p>h</div>j";
+    try expectTree("adiv(bp(ci(db(e)f)g)h)j", nested, .{ .max_depth = 4 });
+    // Text after the element's end tag still belongs to its parent.
+    try expectTree("adiv(bp(cg)i(df)b(e)h)j", nested, .{ .max_depth = 2 });
+}
+
+test "the depth limit counts templates and what misnested tags add" {
+    const nested = "<template><template>a<i>x</i>b</template></template>c";
+    try expectTree("template(template(ab))c", nested, .{ .max_depth = 2 });
+    // The end tag puts a clone of `b` between `p` and its text.
+    const misnested = "<div><b>1<p>2</b>3</div>";
+    try expectTree("div(b(1)p(b(2)3))", misnested, .{ .max_depth = 3 });
+    try expectTree("div(b(1)p(3)b(2))", misnested, .{ .max_depth = 2 });
+    try expectTree("table(tbody(tr(td(1)b(2))))", "<table><tr><td>1<b>2</table>", .{ .max_depth = 4 });
+}
+
+test "an end tag closes nothing further away than the depth limit" {
+    try expectTree("b(1i(2)u(34))", "<b>1<i>2<u>3</b>4", .{ .max_depth = 2, .max_formatting = 0 });
+    try expectTree("ul(li(1)i(2)u(34)li(5))", "<ul><li>1<i>2<u>3</li>4<li>5", .{ .max_depth = 2 });
+    // A new cell still closes the last one, however far away.
+    try expectTree("table(tbody()tr()td(1)i(2)u(3)td(4))", "<table><td>1<i>2<u>3<td>4</table>", .{ .max_depth = 2 });
+}
+
+test "the formatting limit drops the oldest elements since the last cell" {
+    const unclosed = "<p><b>1<i>2<u>3<p>4<table><td><s>5<p>6</table>";
+    try expectTree("p(b(1i(2u(3))))p(b(i(u(4))))table(tbody(tr(td(s(5p(6))))))", unclosed, .{});
+    try expectTree("p(b(1i(2u(3))))p(i(u(4)))table(tbody(tr(td(s(5p(6))))))", unclosed, .{ .max_formatting = 2 });
+    try expectTree("p(b(1i(2u(3))))p(4)table(tbody(tr(td(s(5p(6))))))", unclosed, .{ .max_formatting = 0 });
+    // Three alike are the standard's own limit, and take no room for others.
+    try expectTree("p(i(b(b(b(b(1))))))p(i(b(b(b(2)))))", "<p><i><b><b><b><b>1<p>2", .{ .max_formatting = 4 });
 }
