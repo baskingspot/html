@@ -6,11 +6,11 @@
 
 ReleaseSafe on a shared Linux x86_64 orb, one parse each. 20 openings, 28 later tags, and 7 prefixes made 3,920 patterns of N openings followed by N later tags. A pattern counts here when N = 8,000 took over 25 ms and over 9 times N = 2,000. 109 did without limits. The slowest at 512 and 32 are linear to within noise.
 
-| Pattern, N = 8,000 | No limits | 512 and 32 |
-| --- | ---: | ---: |
-| `<ul><li>` then `</body>x` | 891 ms | under 25 ms |
-| `<ruby><rtc>` then `<form></form>` | 660 ms | under 25 ms |
-| `<math><mi>` then `</nobr>` | 339 ms | under 25 ms |
+| Pattern, N = 8,000                 | No limits | 512 and 32 |
+| ---------------------------------- | --------: | ---------: |
+| `<ul><li>` then `</body>x`         |    891 ms |      30 ms |
+| `<ruby><rtc>` then `<form></form>` |    660 ms |      44 ms |
+| `<math><mi>` then `</nobr>`        |    339 ms |      11 ms |
 
 `<p>`, 2,000 different `<font color>` tags, then 2,000 `<p>x`: 423 ms and 328 MB without limits, 2.7 ms and 0.7 MB with them.
 
