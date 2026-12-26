@@ -18,7 +18,7 @@ var doc = try html.parse(gpa, "<p class=intro>Hello, <b>world</b>", .{});
 defer doc.deinit();
 ```
 
-For untrusted input, pass `.{ .max_input_bytes = 1024 * 1024 }` to cap a document, fragment, or tokenizer stream at 1 MiB. The default is unlimited. `error.InputTooLarge` rejects the whole input or the chunk that would exceed the total. Use a bounded allocator such as `std.heap.FixedBufferAllocator` to cap allocations separately. Neither limit controls nesting depth or prevents quadratic scans.
+For untrusted input, pass `.{ .max_input_bytes = 1024 * 1024 }` to cap a document, fragment, or tokenizer stream at 1 MiB. The default is unlimited. `error.InputTooLarge` rejects the whole input or the chunk that would exceed the total. Use a bounded allocator such as `std.heap.FixedBufferAllocator` to cap allocations separately. `.max_depth` and `.max_formatting` keep deep nesting and unclosed tags such as `<b>` from costing quadratic time and memory: with `512` and `32`, only a document past those limits gets a different tree.
 
 ## What is in it
 
@@ -32,7 +32,6 @@ Not implemented:
 - Encoding sniffing. Input is UTF-8; a byte order mark is an ordinary character.
 - Serializing a tree back to HTML.
 - Tree construction parse errors. The tokenizer reports its own.
-- A depth limit. Some scope checks still walk the entire stack of open elements, so deeply nested input can take quadratic time.
 - What only a browser needs: scripts, custom elements, declarative shadow roots, the sanitizer, form association, and the `selectedcontent` cloning that §4.10 asks of the parser.
 
 ## Install

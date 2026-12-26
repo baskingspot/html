@@ -11,6 +11,7 @@ All notable changes to html are recorded here. The format follows
 
 ### Added
 
+- `Parser.Options.max_depth` caps how deep elements nest, as browsers do, and how far a tag looks for an open element. `Parser.Options.max_formatting` caps how many formatting elements such as `<b>` the parser reopens in each block. With both set, deep nesting and unclosed tags take linear time and memory. The default for both is unlimited.
 - `Tokenizer` indexes attribute names on wide tags to detect duplicates. `Parser` avoids repeated scans when merging many `html` or `body` attributes, ignoring unmatched end tags on deep stacks, and patching consecutive markers with the same name.
 - `Parser.Options.max_input_bytes` and `Tokenizer.Options.max_input_bytes` cap total input bytes for documents, fragments and token streams. `parse`, `parseFragment` and both `feed` methods can now return `error.InputTooLarge`. The default is unlimited.
 - `parse` and `parseFragment` no longer allocate a second buffer for the entire input. The returned `Document` still owns its strings.

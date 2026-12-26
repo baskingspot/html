@@ -14,7 +14,7 @@ The tokenizer produces the expected tokens in all 7,045 html5lib-tests runs, inc
 - [The document tree](#the-document-tree): `Document` is one array of nodes linked by index. It owns the strings the parser copies.
 - [The tokenizer](#the-tokenizer): `Tokenizer` is the stage before tree construction, for callers who want tokens and parse errors.
 - [Conformance](#conformance): the corpora that `just test` runs, and the cases that diverge from them.
-- [Limits](#limits): what a reader might expect and does not get, from encoding sniffing to a depth limit.
+- [Limits](#limits): what a reader might expect and does not get, from encoding sniffing to serializing.
 
 The [API reference](api/) documents every public symbol.
 
@@ -194,12 +194,24 @@ var doc = try html.parse(buffer.allocator(), bytes, .{ .max_input_bytes = 1024 *
 defer doc.deinit();
 ```
 
-Keep `buffer` and `storage` alive until you free the document. Exhausting the buffer returns `error.OutOfMemory`, as does exhausting the node indices in `Document.create`. Neither budget limits execution time. Repeated scans of attributes or open elements can take quadratic time. For deeply nested trees, use an explicit stack instead of the recursive walk above.
+Keep `buffer` and `storage` alive until you free the document. Exhausting the buffer returns `error.OutOfMemory`, as does exhausting the node indices in `Document.create`. Neither budget limits execution time.
+
+Two more options of the parser keep small input from costing quadratic time or memory. Both are off by default, since they change the tree of a document that goes past them:
+
+```zig
+var doc = try html.parse(gpa, bytes, .{ .max_depth = 512, .max_formatting = 32 });
+defer doc.deinit();
+```
+
+`max_depth` caps how many elements nest in each other, at least 2. An element that would go deeper follows its parent instead, as in browsers, which stop near 512. Then a recursive walk like the one above has a bounded depth. A `template` counts as one level above its contents; one at the limit keeps only their text. An end tag also closes nothing further than `max_depth` open elements away.
+
+`max_formatting` caps how many formatting elements, such as `<b>` and `<font>`, the parser reopens when a block closes them early. Without it, 43 KB of 2,000 different unclosed `<font>` tags and 2,000 paragraphs make four million nodes. The limit applies within each table cell, caption, template, and object, and the oldest elements are dropped first.
+
+Without `max_depth`, use an explicit stack instead of the recursive walk above for deeply nested trees.
 
 What a reader might expect and does not get:
 
 - Encoding sniffing. Input is UTF-8. A byte order mark is an ordinary character.
 - Serializing a tree back to HTML.
 - Tree construction parse errors. The tokenizer reports its own; the parser reports none.
-- A depth limit. Some scope checks still walk the entire stack of open elements, so deeply nested input can take quadratic time.
 - What only a browser needs: scripts, custom elements, declarative shadow roots, the sanitizer, form association, and the `selectedcontent` cloning that §4.10 asks of the parser.
