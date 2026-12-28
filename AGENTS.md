@@ -4,7 +4,7 @@ Working notes for AI coding agents in baskingspot/html.
 
 ## What this is
 
-HTML in Zig, parsed the way the WHATWG HTML standard says: the tokenizer (§13.2.5) in `src/Tokenizer.zig`, tree construction (§13.2.6) and fragment parsing (§13.4) in `src/Parser.zig`, and the tree in `src/Document.zig`. It is incubating: unstable, with no promises about its API.
+HTML in Zig, parsed the way the WHATWG HTML standard says: the tokenizer (§13.2.5) in `src/Tokenizer.zig`, tree construction (§13.2.6) and fragment parsing (§13.4) in `src/Parser.zig`, and the tree in `src/Document.zig`. v0.1.0 is the first tag; the public API moves with semver.
 
 ## Environment
 
