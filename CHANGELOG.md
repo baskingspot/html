@@ -5,6 +5,8 @@ All notable changes to html are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-28
+
 ### Changed
 
 - Building html now requires Zig 0.17.1 or later in the 0.17 series.
