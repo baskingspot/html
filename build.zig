@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) !void {
     const stream = b.step("test-stream", "Replay the streaming seeds");
     const fuzz = b.step("fuzz", "Fuzz the streaming tokenizer and parser with --fuzz=N");
     const verify = b.step("bench-verify", "Measure whole versus bytewise verification in cases/sec");
-    const bench = b.step("bench", "Run the parse benchmarks (ReleaseFast); the numbers are not claims");
+    const bench = b.step("bench", "Run the parse benchmarks (fast); the numbers are not claims");
     const bench_install = b.step("bench-install", "Install the parse benchmark driver (zig-out/bin/parse-zig)");
 
     // Editing HTML_TEST_CASE snapshots the entire environment in Zig 0.17.
@@ -109,18 +109,18 @@ pub fn build(b: *std.Build) !void {
     verify.dependOn(&b.addRunArtifact(verify_tests).step);
 
     // The Zig arm of the parse benchmarks (bench/README.md). It is always
-    // ReleaseFast, and it reads `bench/corpus-gen` from the build root.
+    // fast, and it reads `bench/corpus-gen` from the build root.
     const bench_exe = b.addExecutable(.{
         .name = "parse-zig",
         .root_module = b.createModule(.{
             .root_source_file = b.path("bench/zig/parse.zig"),
             .target = target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
             .imports = &.{
                 .{ .name = "html", .module = b.createModule(.{
                     .root_source_file = b.path("src/root.zig"),
                     .target = target,
-                    .optimize = .ReleaseFast,
+                    .optimize = .fast,
                 }) },
                 .{ .name = "testingx", .module = testingx.module("testingx") },
             },
