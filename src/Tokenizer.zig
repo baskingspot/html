@@ -37,6 +37,24 @@ pub const Token = union(enum) {
     eof,
 };
 
+/// A range of byte offsets in the fed stream: `start` is the first byte,
+/// inclusive, and `end` is one past the last byte, exclusive. Offsets count
+/// bytes as fed, before UTF-8 decoding and CR/CRLF conversion.
+pub const Span = struct {
+    start: usize,
+    end: usize,
+};
+
+/// A token and the source span it came from. `span` is null for `text`
+/// tokens, because character references and newline conversion mean a text
+/// run is not the bytes of one input range. Every other token has a span
+/// whose bytes are its markup in the fed stream. An empty token such as
+/// `eof` has an empty span at the end of the input.
+pub const SpannedToken = struct {
+    token: Token,
+    span: ?Span,
+};
+
 pub const Doctype = struct {
     /// Null when the DOCTYPE had no name, which is distinct from an empty one.
     name: ?[]const u8,
@@ -298,7 +316,11 @@ remaining_input_bytes: ?usize,
 /// caller's slice as `source` for the duration of the call.
 input: ArrayList(u8),
 source: []const u8,
+/// Bytes dropped from the front of `input` by `feed`.
+base: usize,
 pos: usize,
+/// Where the current markup token started, as an absolute stream offset.
+markup_start: usize,
 /// Bytes before this offset have had their input stream checks.
 checked: usize,
 input_end: InputEnd,
@@ -328,6 +350,7 @@ force_quirks: bool,
 pi_data: ArrayList(u8),
 char_ref_code: u32,
 ready: ?Ready,
+ready_span: Span,
 returned: Returned,
 /// Parse errors in the order they were found, when `options.errors` is
 /// `.collect`. The caller may read and clear it between calls to `next`.
@@ -340,7 +363,9 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .remaining_input_bytes = options.max_input_bytes,
         .input = .empty,
         .source = &.{},
+        .base = 0,
         .pos = 0,
+        .markup_start = 0,
         .checked = 0,
         .input_end = .open,
         .line = 1,
@@ -368,6 +393,7 @@ pub fn init(gpa: Allocator, options: Options) Tokenizer {
         .pi_data = .empty,
         .char_ref_code = 0,
         .ready = null,
+        .ready_span = .{ .start = 0, .end = 0 },
         .returned = .nothing,
         .errors = .empty,
     };
@@ -400,6 +426,7 @@ pub fn feed(self: *Tokenizer, bytes: []const u8) FeedError!void {
         @memmove(self.input.items[0..rest.len], rest);
         self.input.shrinkRetainingCapacity(rest.len);
         self.checked -|= consumed;
+        self.base += consumed;
         self.pos = 0;
     }
     try self.input.appendSlice(self.gpa, bytes);
@@ -436,6 +463,15 @@ pub fn setLastStartTag(self: *Tokenizer, name: []const u8) Allocator.Error!void 
 /// every call returns `eof` again. The token borrows its slices from the
 /// tokenizer. Copy any you need to keep before calling `next` or `deinit`.
 pub fn next(self: *Tokenizer) Allocator.Error!?Token {
+    const spanned = try self.nextWithSpan() orelse return null;
+    return spanned.token;
+}
+
+/// The next token and its source span, or null when the tokenizer needs more
+/// input. `span` is null for `text` tokens. `eof` has an empty span at the
+/// end of the fed stream, and repeated calls return the same span. The token
+/// and its slices follow the same lifetime as `next`.
+pub fn nextWithSpan(self: *Tokenizer) Allocator.Error!?SpannedToken {
     switch (self.returned) {
         .nothing => {},
         .text => self.text.clearRetainingCapacity(),
@@ -450,11 +486,11 @@ pub fn next(self: *Tokenizer) Allocator.Error!?Token {
     }
     if (self.text.items.len != 0) {
         self.returned = .text;
-        return .{ .text = self.text.items };
+        return .{ .token = .{ .text = self.text.items }, .span = null };
     }
     const ready = self.ready orelse return null;
     self.returned = .token;
-    return self.token(ready);
+    return .{ .token = self.token(ready), .span = self.ready_span };
 }
 
 fn token(self: *const Tokenizer, ready: Ready) Token {
@@ -641,9 +677,18 @@ fn emitBytes(self: *Tokenizer, bytes: []const u8) Allocator.Error!void {
     try self.text.appendSlice(self.gpa, bytes);
 }
 
+fn offset(self: *const Tokenizer) usize {
+    return self.base + self.pos;
+}
+
 fn emit(self: *Tokenizer, ready: Ready) void {
     assert(self.ready == null);
+    const at = self.offset();
     self.ready = ready;
+    self.ready_span = if (ready == .eof)
+        .{ .start = at, .end = at }
+    else
+        .{ .start = self.markup_start, .end = at };
 }
 
 /// Finish the current tag token: resolve its attributes and emit it.
@@ -669,6 +714,13 @@ fn emitTag(self: *Tokenizer) Allocator.Error!void {
             self.emit(.end_tag);
         },
     }
+}
+
+/// Finish the current tag token at `c`, which is always `>`.
+fn finishTag(self: *Tokenizer, c: Char) Allocator.Error!void {
+    try self.emitTag();
+    self.consumeTo(c, .data);
+    self.ready_span.end = self.offset();
 }
 
 fn emitEof(self: *Tokenizer) void {
@@ -875,6 +927,7 @@ fn dataState(self: *Tokenizer) Allocator.Error!Progress {
             self.state = .character_reference;
         },
         '<' => {
+            self.markup_start = self.offset();
             self.advance(c);
             self.state = .tag_open;
         },
@@ -908,6 +961,7 @@ fn textState(self: *Tokenizer, kind: enum { rcdata, rawtext, script_data, plaint
         self.return_state = .rcdata;
         self.state = .character_reference;
     } else if (c.cp == '<' and kind != .plaintext) {
+        self.markup_start = self.offset();
         self.state = .{ .text_less_than = switch (kind) {
             .rcdata => .rcdata,
             .rawtext => .rawtext,
@@ -993,10 +1047,7 @@ fn tagNameState(self: *Tokenizer) Allocator.Error!Progress {
             self.advance(c);
             self.state = .self_closing_start_tag;
         },
-        '>' => {
-            try self.emitTag();
-            self.consumeTo(c, .data);
-        },
+        '>' => try self.finishTag(c),
         eof => {
             self.fail(.eof_in_tag);
             self.emitEof();
@@ -1054,8 +1105,7 @@ fn textEndTagName(self: *Tokenizer, raw: Raw) Allocator.Error!Progress {
             return .more;
         },
         '>' => if (appropriate) {
-            try self.emitTag();
-            self.consumeTo(c, .data);
+            try self.finishTag(c);
             return .more;
         },
         else => if (isAsciiAlpha(c.cp)) {
@@ -1103,6 +1153,7 @@ fn scriptEscaped(self: *Tokenizer) Allocator.Error!Progress {
             };
         },
         '<' => {
+            self.markup_start = self.offset();
             self.advance(c);
             self.state = .script_data_escaped_less_than;
         },
@@ -1285,10 +1336,7 @@ fn afterAttributeName(self: *Tokenizer) Allocator.Error!Progress {
             self.advance(c);
             self.state = .before_attribute_value;
         },
-        '>' => {
-            try self.emitTag();
-            self.consumeTo(c, .data);
-        },
+        '>' => try self.finishTag(c),
         eof => {
             self.fail(.eof_in_tag);
             self.emitEof();
@@ -1311,8 +1359,7 @@ fn beforeAttributeValue(self: *Tokenizer) Allocator.Error!Progress {
         },
         '>' => {
             self.fail(.missing_attribute_value);
-            try self.emitTag();
-            self.consumeTo(c, .data);
+            try self.finishTag(c);
         },
         else => self.state = .attribute_value_unquoted,
     }
@@ -1366,10 +1413,7 @@ fn attributeValueUnquoted(self: *Tokenizer) Allocator.Error!Progress {
             self.return_state = .attribute_value_unquoted;
             self.state = .character_reference;
         },
-        '>' => {
-            try self.emitTag();
-            self.consumeTo(c, .data);
-        },
+        '>' => try self.finishTag(c),
         eof => {
             self.fail(.eof_in_tag);
             self.emitEof();
@@ -1406,10 +1450,7 @@ fn afterAttributeValueQuoted(self: *Tokenizer) Allocator.Error!Progress {
             self.advance(c);
             self.state = .self_closing_start_tag;
         },
-        '>' => {
-            try self.emitTag();
-            self.consumeTo(c, .data);
-        },
+        '>' => try self.finishTag(c),
         eof => {
             self.fail(.eof_in_tag);
             self.emitEof();
@@ -1427,8 +1468,7 @@ fn selfClosingStartTag(self: *Tokenizer) Allocator.Error!Progress {
     switch (c.cp) {
         '>' => {
             self.self_closing = true;
-            try self.emitTag();
-            self.consumeTo(c, .data);
+            try self.finishTag(c);
         },
         eof => {
             self.fail(.eof_in_tag);
@@ -2428,5 +2468,156 @@ test "named references are ready as soon as the semicolon arrives" {
             if (cp != 0) try testing.expectEqual(cp, actual.nextCodepoint());
         }
         try testing.expectEqual(null, actual.nextCodepoint());
+    }
+}
+
+const ExpectedToken = struct {
+    kind: std.meta.Tag(Token),
+    text: []const u8,
+};
+
+fn checkTokenSpan(
+    input: []const u8,
+    spanned: SpannedToken,
+    expected: []const ExpectedToken,
+    index: *usize,
+    after: *usize,
+) !void {
+    if (spanned.token == .text) {
+        try testing.expect(spanned.span == null);
+        return;
+    }
+    const span = spanned.span orelse return error.MissingSpan;
+    const kind = std.meta.activeTag(spanned.token);
+    try testing.expect(index.* < expected.len);
+    try testing.expectEqual(expected[index.*].kind, kind);
+    if (kind == .eof) {
+        try testing.expectEqual(input.len, span.start);
+        try testing.expectEqual(input.len, span.end);
+    } else {
+        try testing.expect(span.start <= span.end and span.end <= input.len);
+        try testing.expect(span.start >= after.*);
+        try testing.expectEqualStrings(expected[index.*].text, input[span.start..span.end]);
+        after.* = span.end;
+    }
+    index.* += 1;
+}
+
+fn expectTokenSpans(input: []const u8, chunk: usize, expected: []const ExpectedToken) !void {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+    defer tokenizer.deinit();
+    var index: usize = 0;
+    var after: usize = 0;
+    var pos: usize = 0;
+    while (pos < input.len) {
+        const n = @min(chunk, input.len - pos);
+        try tokenizer.feed(input[pos..][0..n]);
+        pos += n;
+        while (try tokenizer.nextWithSpan()) |spanned| {
+            try checkTokenSpan(input, spanned, expected, &index, &after);
+        }
+    }
+    try tokenizer.feed("");
+    tokenizer.finish();
+    while (try tokenizer.nextWithSpan()) |spanned| {
+        try checkTokenSpan(input, spanned, expected, &index, &after);
+        if (spanned.token == .eof) break;
+    }
+    try testing.expectEqual(expected.len, index);
+    const repeated = (try tokenizer.nextWithSpan()).?;
+    try testing.expectEqual(.eof, repeated.token);
+    const span = repeated.span orelse return error.MissingSpan;
+    try testing.expectEqual(input.len, span.start);
+    try testing.expectEqual(input.len, span.end);
+}
+
+test "token spans count fed bytes across CRLF, references, and splits" {
+    const input = "<!DOCTYPE html>\r\n<p title='a&amp;\r\nb'>x\r\ny</p>" ++
+        "<!-- c --><?pi data?><br/>";
+    const expected = [_]ExpectedToken{
+        .{ .kind = .doctype, .text = "<!DOCTYPE html>" },
+        .{ .kind = .start_tag, .text = "<p title='a&amp;\r\nb'>" },
+        .{ .kind = .end_tag, .text = "</p>" },
+        .{ .kind = .comment, .text = "<!-- c -->" },
+        .{ .kind = .processing_instruction, .text = "<?pi data?>" },
+        .{ .kind = .start_tag, .text = "<br/>" },
+        .{ .kind = .eof, .text = "" },
+    };
+    for ([_]usize{ input.len, 1, 2, 7 }) |chunk| {
+        errdefer print("chunk {d}\n", .{chunk});
+        try expectTokenSpans(input, chunk, &expected);
+    }
+}
+
+test "token spans cover empty and unterminated markup and eof" {
+    const cases = [_]struct { input: []const u8, expected: []const ExpectedToken }{
+        .{ .input = "", .expected = &.{.{ .kind = .eof, .text = "" }} },
+        .{ .input = "<!-->", .expected = &.{
+            .{ .kind = .comment, .text = "<!-->" },
+            .{ .kind = .eof, .text = "" },
+        } },
+        .{ .input = "<!--abc", .expected = &.{
+            .{ .kind = .comment, .text = "<!--abc" },
+            .{ .kind = .eof, .text = "" },
+        } },
+        .{ .input = "<!DOCTYPE html", .expected = &.{
+            .{ .kind = .doctype, .text = "<!DOCTYPE html" },
+            .{ .kind = .eof, .text = "" },
+        } },
+        .{ .input = "</1>", .expected = &.{
+            .{ .kind = .comment, .text = "</1>" },
+            .{ .kind = .eof, .text = "" },
+        } },
+        .{ .input = "<?xml?>", .expected = &.{
+            .{ .kind = .comment, .text = "<?xml?>" },
+            .{ .kind = .eof, .text = "" },
+        } },
+        .{ .input = "<?pi data", .expected = &.{.{ .kind = .eof, .text = "" }} },
+    };
+    for (cases) |case| {
+        for ([_]usize{ case.input.len, 1 }) |chunk| {
+            errdefer print("input \"{s}\" chunk {d}\n", .{ case.input, chunk });
+            try expectTokenSpans(case.input, chunk, case.expected);
+        }
+    }
+}
+
+test "token spans cover end tags in text states and script escapes" {
+    const input = "<title>x</title><script><!--</script>";
+    const expected = [_]ExpectedToken{
+        .{ .kind = .start_tag, .text = "<title>" },
+        .{ .kind = .end_tag, .text = "</title>" },
+        .{ .kind = .start_tag, .text = "<script>" },
+        .{ .kind = .end_tag, .text = "</script>" },
+        .{ .kind = .eof, .text = "" },
+    };
+    for ([_]usize{ input.len, 1 }) |chunk| {
+        errdefer print("chunk {d}\n", .{chunk});
+        var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+        defer tokenizer.deinit();
+        var index: usize = 0;
+        var after: usize = 0;
+        var pos: usize = 0;
+        while (pos < input.len) {
+            const n = @min(chunk, input.len - pos);
+            try tokenizer.feed(input[pos..][0..n]);
+            pos += n;
+            while (try tokenizer.nextWithSpan()) |spanned| {
+                try checkTokenSpan(input, spanned, &expected, &index, &after);
+                switch (spanned.token) {
+                    .start_tag => |tag| {
+                        if (mem.eql(u8, tag.name, "title")) tokenizer.setState(.rcdata);
+                        if (mem.eql(u8, tag.name, "script")) tokenizer.setState(.script_data);
+                    },
+                    else => {},
+                }
+            }
+        }
+        tokenizer.finish();
+        while (try tokenizer.nextWithSpan()) |spanned| {
+            try checkTokenSpan(input, spanned, &expected, &index, &after);
+            if (spanned.token == .eof) break;
+        }
+        try testing.expectEqual(expected.len, index);
     }
 }

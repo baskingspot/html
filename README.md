@@ -22,7 +22,7 @@ For untrusted input, pass `.{ .max_input_bytes = 1024 * 1024 }` to cap a documen
 
 - [The parser](https://baskingspot.dev/html/#the-parser): `parse` and `Parser` run tree construction and return a `Document`, with the elements the markup implies.
 - [The document tree](https://baskingspot.dev/html/#the-document-tree): `Document` is one array of nodes linked by index. It owns the strings the parser copies.
-- [The tokenizer](https://baskingspot.dev/html/#the-tokenizer): `Tokenizer` is the stage before tree construction, for callers who want tokens and parse errors.
+- [The tokenizer](https://baskingspot.dev/html/#the-tokenizer): `Tokenizer` is the stage before tree construction, for callers who want tokens and parse errors. `nextWithSpan` adds each token's byte range in the fed stream.
 - [Conformance](https://baskingspot.dev/html/#conformance): the corpora that `just test` runs, and the cases that diverge from them.
 
 Not implemented:

@@ -21,6 +21,8 @@ pub const parseFragment = Parser.parseFragment;
 pub const Tokenizer = @import("Tokenizer.zig");
 pub const ErrorCode = Tokenizer.ErrorCode;
 pub const ParseError = Tokenizer.ParseError;
+pub const Span = Tokenizer.Span;
+pub const SpannedToken = Tokenizer.SpannedToken;
 pub const Token = Tokenizer.Token;
 
 test {

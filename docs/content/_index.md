@@ -106,9 +106,13 @@ var tokenizer: html.Tokenizer = .init(gpa, .{ .errors = .collect });
 defer tokenizer.deinit();
 try tokenizer.feed("<p class=intro>Hello");
 tokenizer.finish();
-while (try tokenizer.next()) |token| {
+while (try tokenizer.nextWithSpan()) |spanned| {
+    const token = spanned.token;
     switch (token) {
-        .start_tag => |tag| std.debug.print("<{s}>\n", .{tag.name}),
+        .start_tag => |tag| {
+            const span = spanned.span.?;
+            std.debug.print("<{s}> at {d}..{d}\n", .{ tag.name, span.start, span.end });
+        },
         .text => |text| std.debug.print("{s}\n", .{text}),
         .eof => break,
         else => {},
@@ -116,7 +120,9 @@ while (try tokenizer.next()) |token| {
 }
 ```
 
-`next` returns null when the tokenizer needs more input. Break on `eof`: every later call returns `eof` again. A token's slices stay valid until the next call to `next` or until you free the tokenizer. A feed boundary can split text across multiple `text` tokens. Read adjacent runs as one string.
+`next` and `nextWithSpan` return null when the tokenizer needs more input. Break on `eof`: every later call returns `eof` again. A token's slices stay valid until the next call or until you free the tokenizer. A feed boundary can split text across multiple `text` tokens. Read adjacent runs as one string.
+
+`nextWithSpan` returns each token with a `Span` in bytes of the fed stream: `start` is inclusive, `end` is exclusive, and offsets count raw bytes before UTF-8 decoding or CR/CRLF conversion. A start or end tag, comment, doctype, or processing instruction spans from its `<` through its final `>`, or to the end of the input when EOF closes it. A token's span covers its markup, not its decoded payload, so an empty comment such as `<!---->` still has a non-empty span. `text` has no span because character references and newline conversion change its bytes. `eof` has an empty span at the end of the input.
 
 # The parser
 

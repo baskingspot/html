@@ -66,17 +66,27 @@ test "parse a fragment" {
 
 test "take tokens" {
     const gpa = testing.allocator;
+    const input = "<p class=intro>Hello";
     var tokenizer: html.Tokenizer = .init(gpa, .{ .errors = .collect });
     defer tokenizer.deinit();
-    try tokenizer.feed("<p class=intro>Hello");
+    try tokenizer.feed(input);
     tokenizer.finish();
 
     var tags: u32 = 0;
     var text: u32 = 0;
-    while (try tokenizer.next()) |token| {
+    while (try tokenizer.nextWithSpan()) |spanned| {
+        const token = spanned.token;
         switch (token) {
-            .start_tag => tags += 1,
-            .text => text += 1,
+            .start_tag => |tag| {
+                tags += 1;
+                const span = spanned.span.?;
+                try testing.expectEqualStrings("<p class=intro>", input[span.start..span.end]);
+                try testing.expectEqualStrings("p", tag.name);
+            },
+            .text => {
+                text += 1;
+                try testing.expect(spanned.span == null);
+            },
             .eof => break,
             else => {},
         }

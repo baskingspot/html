@@ -61,26 +61,29 @@ pub fn deinit(pair: *Tokens) void {
 }
 
 pub fn next(pair: *Tokens) !html.Token {
-    const token = try pair.whole.next() orelse return error.MissingEof;
+    const spanned = try pair.whole.nextWithSpan() orelse return error.MissingEof;
+    const token = spanned.token;
     if (token == .text) {
         // Adjacent text tokens can divide a run at different places.
+        try testing.expect(spanned.span == null);
         try testing.expect(token.text.len != 0);
         for (token.text) |byte| {
             if (pair.text.len == 0) {
                 const actual = try pair.streamed();
-                try testing.expect(actual == .text and actual.text.len != 0);
-                pair.text = actual.text;
+                try testing.expect(actual.token == .text and actual.token.text.len != 0);
+                try testing.expect(actual.span == null);
+                pair.text = actual.token.text;
             }
             try testing.expectEqual(byte, pair.text[0]);
             pair.text = pair.text[1..];
         }
     } else {
         try testing.expectEqual(0, pair.text.len);
-        try testing.expectEqualDeep(token, try pair.streamed());
+        try testing.expectEqualDeep(spanned, try pair.streamed());
         if (token == .eof) {
             try testing.expect(pair.remaining == null);
             if (pair.schedule != null) {
-                try testing.expectEqualDeep(token, try pair.streamed());
+                try testing.expectEqualDeep(spanned, try pair.streamed());
                 try testing.expectEqualDeep(pair.whole.errors.items, pair.collected.items);
             } else try testing.expectEqualDeep(pair.whole.errors.items, pair.split.errors.items);
         }
@@ -88,10 +91,10 @@ pub fn next(pair: *Tokens) !html.Token {
     return token;
 }
 
-fn streamed(pair: *Tokens) !html.Token {
+fn streamed(pair: *Tokens) !html.SpannedToken {
     while (true) {
         if (pair.drain != 0) {
-            const token = try pair.split.next();
+            const token = try pair.split.nextWithSpan();
             if (pair.schedule != null) {
                 pair.drain -= 1;
                 try pair.collected.appendSlice(testing.allocator, pair.split.errors.items);
