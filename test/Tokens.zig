@@ -11,6 +11,7 @@ const Tokens = @This();
 
 whole: Tokenizer,
 split: Tokenizer,
+input: []const u8,
 remaining: ?[]const u8,
 text: []const u8 = "",
 schedule: ?Schedule = null,
@@ -41,6 +42,7 @@ pub fn init(input: []const u8, state: Tokenizer.TextState, last_start_tag: ?[]co
     var pair: Tokens = .{
         .whole = .init(testing.allocator, .{ .errors = .collect }),
         .split = .init(testing.allocator, .{ .errors = .collect }),
+        .input = input,
         .remaining = input,
     };
     errdefer pair.deinit();
@@ -79,6 +81,12 @@ pub fn next(pair: *Tokens) !html.Token {
         }
     } else {
         try testing.expectEqual(0, pair.text.len);
+        const span = spanned.span orelse return error.MissingSpan;
+        if (token != .eof) {
+            try testing.expect(span.start < span.end and span.end <= pair.input.len);
+            try testing.expectEqual('<', pair.input[span.start]);
+            try testing.expect(span.end == pair.input.len or pair.input[span.end - 1] == '>');
+        }
         try testing.expectEqualDeep(spanned, try pair.streamed());
         if (token == .eof) {
             try testing.expect(pair.remaining == null);

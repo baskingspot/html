@@ -122,7 +122,7 @@ while (try tokenizer.nextWithSpan()) |spanned| {
 
 `next` and `nextWithSpan` return null when the tokenizer needs more input. Break on `eof`: every later call returns `eof` again. A token's slices stay valid until the next call or until you free the tokenizer. A feed boundary can split text across multiple `text` tokens. Read adjacent runs as one string.
 
-`nextWithSpan` returns each token with a `Span` in bytes of the fed stream: `start` is inclusive, `end` is exclusive, and offsets count raw bytes before UTF-8 decoding or CR/CRLF conversion. A start or end tag, comment, doctype, or processing instruction spans from its `<` through its final `>`, or to the end of the input when EOF closes it. A token's span covers its markup, not its decoded payload, so an empty comment such as `<!---->` still has a non-empty span. `text` has no span because character references and newline conversion change its bytes. `eof` has an empty span at the end of the input.
+`nextWithSpan` returns each token with a `Span` in bytes of the fed stream: `start` is inclusive, `end` is exclusive, and offsets count raw bytes before UTF-8 decoding or CR/CRLF conversion. A start or end tag, comment, doctype, or processing instruction spans from its `<` through its final `>`. A comment or doctype that EOF closes spans to the end of the input; an unfinished tag or processing instruction produces no token. A token's span covers its markup, not its decoded payload, so an empty comment such as `<!---->` still has a non-empty span. `text` has no span because character references and newline conversion change its bytes. `eof` has an empty span at the end of the input.
 
 # The parser
 

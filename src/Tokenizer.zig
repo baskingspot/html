@@ -2572,6 +2572,14 @@ test "token spans cover empty and unterminated markup and eof" {
             .{ .kind = .comment, .text = "<?xml?>" },
             .{ .kind = .eof, .text = "" },
         } },
+        .{ .input = "<?pi data>", .expected = &.{
+            .{ .kind = .processing_instruction, .text = "<?pi data>" },
+            .{ .kind = .eof, .text = "" },
+        } },
+        .{ .input = "<!DOCTYPE>", .expected = &.{
+            .{ .kind = .doctype, .text = "<!DOCTYPE>" },
+            .{ .kind = .eof, .text = "" },
+        } },
         .{ .input = "<?pi data", .expected = &.{.{ .kind = .eof, .text = "" }} },
     };
     for (cases) |case| {
