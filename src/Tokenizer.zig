@@ -2670,7 +2670,7 @@ fn expectComment(
         }
     }
     if (!saw_eof) {
-        try tokenizer.finish();
+        tokenizer.finish();
         try testing.expect(try drainComment(&tokenizer, input, comment, &saw_comment));
         saw_eof = true;
     }
@@ -2795,7 +2795,7 @@ fn expectEscapedScript(
         }
     }
     if (!saw_eof) {
-        try tokenizer.finish();
+        tokenizer.finish();
         try testing.expect(try drainScript(&tokenizer, input, &text, expected_end, &saw_end));
         saw_eof = true;
     }
