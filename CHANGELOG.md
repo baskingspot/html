@@ -9,6 +9,10 @@ All notable changes to html are recorded here. The format follows
 
 - `Tokenizer.Span` and `Tokenizer.nextWithSpan` report each token's byte range in the fed stream. `start` is inclusive and `end` is exclusive, counted in bytes before UTF-8 decoding and CR/CRLF conversion. Start tags, end tags, comments, doctypes, and processing instructions have spans covering their markup; `text` has none and `eof` has an empty span at the end. `Tokenizer.next` is unchanged.
 
+### Changed
+
+- `Tokenizer` reads ordinary text in comments, bogus comments, and escaped script data in runs, so long comments and escaped script text parse faster. Tokens, spans, and parse errors are unchanged.
+
 ## [0.1.0] - 2026-12-28
 
 ### Changed

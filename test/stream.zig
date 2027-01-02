@@ -26,6 +26,7 @@ test "splitting the input preserves tokens, parse errors, documents and fragment
         "\x03\x0a\x00\x31|<template><svg viewBox='0 0'><foreignObject><textarea>\r\n&amp;",
         "\x04\x0f\x03\x20|<svg><?start name='a'>old<?end></svg><template for=a><g><![CDATA[<p>]]></template>",
         "\x05\x0b\x00\x09|<script><!--<script></script>--></script><p>\x80",
+        "\x05\x0b\x00\x09|<script><!--<script>a>b-c\x00</script>--><script>z</script><!--x\u{1F34A}\r\n\x00--!></1\u{FDD0}>",
         "\x06\x03\x00\x02|&amp;<b>\r\n",
         "\x07\x01\x02|<b>x",
         "\x87\x01\x02|<b>x",

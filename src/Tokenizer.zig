@@ -1124,6 +1124,14 @@ fn textEndTagName(self: *Tokenizer, raw: Raw) Allocator.Error!Progress {
 /// The script data escape start states and the escaped states, which share
 /// the `-`, `<`, NULL, and EOF handling.
 fn scriptEscaped(self: *Tokenizer) Allocator.Error!Progress {
+    if (self.state == .script_data_escaped) {
+        // `>` is ordinary text in this state; only the dash-dash state tracks it.
+        const run = self.takeRun("-<");
+        if (run.len != 0) {
+            try self.emitBytes(run);
+            return .more;
+        }
+    }
     const c = self.peek() orelse return .need_input;
     const state = self.state;
     switch (state) {
@@ -1226,6 +1234,14 @@ fn scriptDoubleEscapeBoundary(self: *Tokenizer) Allocator.Error!Progress {
 }
 
 fn scriptDoubleEscaped(self: *Tokenizer) Allocator.Error!Progress {
+    if (self.state == .script_data_double_escaped) {
+        // `>` is ordinary text in this state; only the dash-dash state tracks it.
+        const run = self.takeRun("-<");
+        if (run.len != 0) {
+            try self.emitBytes(run);
+            return .more;
+        }
+    }
     const c = self.peek() orelse return .need_input;
     const state = self.state;
     if (state == .script_data_double_escaped_less_than) {
@@ -1483,6 +1499,12 @@ fn selfClosingStartTag(self: *Tokenizer) Allocator.Error!Progress {
 }
 
 fn bogusComment(self: *Tokenizer) Allocator.Error!Progress {
+    // Only `>` ends this state; `<`, `-`, and the rest are comment data.
+    const run = self.takeRun(">");
+    if (run.len != 0) {
+        try self.comment.appendSlice(self.gpa, run);
+        return .more;
+    }
     const c = self.peek() orelse return .need_input;
     switch (c.cp) {
         '>' => {
@@ -1554,6 +1576,14 @@ fn markupDeclarationOpen(self: *Tokenizer) Allocator.Error!Progress {
 
 /// The comment start, comment, and comment end states.
 fn commentBody(self: *Tokenizer) Allocator.Error!Progress {
+    if (self.state == .comment) {
+        // Only `<` and `-` leave the comment state; `>` is data here.
+        const run = self.takeRun("<-");
+        if (run.len != 0) {
+            try self.comment.appendSlice(self.gpa, run);
+            return .more;
+        }
+    }
     const c = self.peek() orelse return .need_input;
     const state = self.state;
     if (c.cp == eof and state != .comment_start) {
@@ -2587,6 +2617,279 @@ test "token spans cover empty and unterminated markup and eof" {
             errdefer print("input \"{s}\" chunk {d}\n", .{ case.input, chunk });
             try expectTokenSpans(case.input, chunk, case.expected);
         }
+    }
+}
+
+fn drainComment(
+    tokenizer: *Tokenizer,
+    input: []const u8,
+    comment: []const u8,
+    saw_comment: *bool,
+) !bool {
+    while (try tokenizer.nextWithSpan()) |spanned| {
+        switch (spanned.token) {
+            .comment => |data| {
+                try testing.expect(!saw_comment.*);
+                saw_comment.* = true;
+                try testing.expectEqualStrings(comment, data);
+                const span = spanned.span orelse return error.MissingSpan;
+                try testing.expectEqual(@as(usize, 0), span.start);
+                try testing.expectEqual(input.len, span.end);
+            },
+            .eof => {
+                const span = spanned.span orelse return error.MissingSpan;
+                try testing.expectEqual(input.len, span.start);
+                try testing.expectEqual(input.len, span.end);
+                return true;
+            },
+            else => return error.UnexpectedToken,
+        }
+    }
+    return false;
+}
+
+fn expectComment(
+    input: []const u8,
+    chunk: usize,
+    comment: []const u8,
+    errors: []const ParseError,
+) !void {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+    defer tokenizer.deinit();
+    var saw_comment = false;
+    var saw_eof = false;
+
+    var pos: usize = 0;
+    while (pos < input.len) {
+        const n = @min(chunk, input.len - pos);
+        try tokenizer.feed(input[pos..][0..n]);
+        pos += n;
+        if (try drainComment(&tokenizer, input, comment, &saw_comment)) {
+            saw_eof = true;
+            break;
+        }
+    }
+    if (!saw_eof) {
+        try tokenizer.finish();
+        try testing.expect(try drainComment(&tokenizer, input, comment, &saw_comment));
+        saw_eof = true;
+    }
+    try testing.expect(saw_comment and saw_eof);
+    try testing.expectEqualSlices(ParseError, errors, tokenizer.errors.items);
+}
+
+test "comments and bogus comments keep data, spans, and error positions in runs" {
+    const cases = [_]struct {
+        input: []const u8,
+        comment: []const u8,
+        errors: []const ParseError,
+    }{
+        .{
+            .input = "<!--a\u{1F34A}\r\nb\x00c--!>",
+            .comment = "a\u{1F34A}\nb\u{FFFD}c",
+            .errors = &.{
+                .{ .code = .unexpected_null_character, .line = 2, .column = 2 },
+                .{ .code = .incorrectly_closed_comment, .line = 2, .column = 7 },
+            },
+        },
+        .{
+            .input = "</1\u{1F34A}\r\n\x00y>",
+            .comment = "1\u{1F34A}\n\u{FFFD}y",
+            .errors = &.{
+                .{ .code = .invalid_first_character_of_tag_name, .line = 1, .column = 3 },
+                .{ .code = .unexpected_null_character, .line = 2, .column = 1 },
+            },
+        },
+        .{
+            .input = "<!--abc\u{1F34A}def",
+            .comment = "abc\u{1F34A}def",
+            .errors = &.{.{ .code = .eof_in_comment, .line = 1, .column = 13 }},
+        },
+        .{
+            .input = "<!--a-b<c-->",
+            .comment = "a-b<c",
+            .errors = &.{},
+        },
+        .{
+            .input = "<!x<y-z>",
+            .comment = "x<y-z",
+            .errors = &.{.{ .code = .incorrectly_opened_comment, .line = 1, .column = 3 }},
+        },
+        .{
+            .input = "<!--ab\x01\u{FDD0}cd-->",
+            .comment = "ab\x01\u{FDD0}cd",
+            .errors = &.{
+                .{ .code = .control_character_in_input_stream, .line = 1, .column = 7 },
+                .{ .code = .noncharacter_in_input_stream, .line = 1, .column = 8 },
+            },
+        },
+    };
+    for (cases) |case| {
+        for ([_]usize{ case.input.len, 1, 2, 5, 7 }) |chunk| {
+            errdefer print("input \"{f}\" chunk {d}\n", .{ std.zig.fmtString(case.input), chunk });
+            try expectComment(case.input, chunk, case.comment, case.errors);
+        }
+    }
+}
+
+fn drainScript(
+    tokenizer: *Tokenizer,
+    input: []const u8,
+    text: *ArrayList(u8),
+    expected_end: ?[]const u8,
+    saw_end: *bool,
+) !bool {
+    while (try tokenizer.nextWithSpan()) |spanned| {
+        switch (spanned.token) {
+            .text => |bytes| {
+                try testing.expect(spanned.span == null);
+                try text.appendSlice(testing.allocator, bytes);
+            },
+            .end_tag => |tag| {
+                try testing.expect(!saw_end.*);
+                saw_end.* = true;
+                const name = expected_end orelse return error.UnexpectedToken;
+                try testing.expectEqualStrings(name, tag.name);
+                try testing.expectEqual(0, tag.attributes.len);
+                const span = spanned.span orelse return error.MissingSpan;
+                try testing.expectEqualStrings("</script>", input[span.start..span.end]);
+                try testing.expectEqual(input.len, span.end);
+            },
+            .eof => {
+                const span = spanned.span orelse return error.MissingSpan;
+                try testing.expectEqual(input.len, span.start);
+                try testing.expectEqual(input.len, span.end);
+                return true;
+            },
+            else => return error.UnexpectedToken,
+        }
+    }
+    return false;
+}
+
+fn expectEscapedScript(
+    input: []const u8,
+    chunk: usize,
+    expected_text: []const u8,
+    expected_end: ?[]const u8,
+    errors: []const ParseError,
+) !void {
+    var tokenizer: Tokenizer = .init(testing.allocator, .{ .errors = .collect });
+    defer tokenizer.deinit();
+    tokenizer.setState(.script_data);
+    try tokenizer.setLastStartTag("script");
+
+    var text: ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var saw_end = false;
+    var saw_eof = false;
+
+    var pos: usize = 0;
+    while (pos < input.len) {
+        const n = @min(chunk, input.len - pos);
+        try tokenizer.feed(input[pos..][0..n]);
+        pos += n;
+        if (try drainScript(&tokenizer, input, &text, expected_end, &saw_end)) {
+            saw_eof = true;
+            break;
+        }
+    }
+    if (!saw_eof) {
+        try tokenizer.finish();
+        try testing.expect(try drainScript(&tokenizer, input, &text, expected_end, &saw_end));
+        saw_eof = true;
+    }
+    try testing.expectEqual(expected_end != null, saw_end);
+    try testing.expect(saw_eof);
+    try testing.expectEqualStrings(expected_text, text.items);
+    try testing.expectEqualSlices(ParseError, errors, tokenizer.errors.items);
+}
+
+test "escaped script runs keep text, end tag spans, and error positions" {
+    const cases = [_]struct {
+        input: []const u8,
+        text: []const u8,
+        end: ?[]const u8,
+        errors: []const ParseError,
+    }{
+        .{
+            .input = "<!--abc\u{1F34A}-><b>\x00--></script>",
+            .text = "<!--abc\u{1F34A}-><b>\u{FFFD}-->",
+            .end = "script",
+            .errors = &.{.{ .code = .unexpected_null_character, .line = 1, .column = 15 }},
+        },
+        .{
+            .input = "<!--<script>a>b-c\x00</script>--><script>z</script>",
+            .text = "<!--<script>a>b-c\u{FFFD}</script>--><script>z",
+            .end = "script",
+            .errors = &.{.{ .code = .unexpected_null_character, .line = 1, .column = 18 }},
+        },
+        .{
+            .input = "<!--a--><script>x</script>",
+            .text = "<!--a--><script>x",
+            .end = "script",
+            .errors = &.{},
+        },
+        .{
+            .input = "<!--a-><script>x</script>",
+            .text = "<!--a-><script>x</script>",
+            .end = null,
+            .errors = &.{.{ .code = .eof_in_script_html_comment_like_text, .line = 1, .column = 26 }},
+        },
+    };
+    for (cases) |case| {
+        for ([_]usize{ case.input.len, 1, 2, 5, 7 }) |chunk| {
+            errdefer print("input \"{f}\" chunk {d}\n", .{ std.zig.fmtString(case.input), chunk });
+            try expectEscapedScript(case.input, chunk, case.text, case.end, case.errors);
+        }
+    }
+}
+
+test "comment and escaped script states read ordinary text in one step" {
+    const run = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+
+    {
+        var tokenizer: Tokenizer = .init(testing.allocator, .{});
+        defer tokenizer.deinit();
+        try tokenizer.feed("<!--" ++ run ++ "-->");
+        while (tokenizer.state != .comment) _ = try tokenizer.step();
+        const before = tokenizer.pos;
+        _ = try tokenizer.step();
+        try testing.expectEqual(before + run.len, tokenizer.pos);
+    }
+
+    {
+        var tokenizer: Tokenizer = .init(testing.allocator, .{});
+        defer tokenizer.deinit();
+        const input = "<!" ++ run ++ ">";
+        try tokenizer.feed(input);
+        while (tokenizer.state != .bogus_comment) _ = try tokenizer.step();
+        const before = tokenizer.pos;
+        _ = try tokenizer.step();
+        try testing.expectEqual(input.len - 1, tokenizer.pos);
+        try testing.expectEqual(before + run.len, tokenizer.pos);
+    }
+
+    {
+        var tokenizer: Tokenizer = .init(testing.allocator, .{});
+        defer tokenizer.deinit();
+        tokenizer.setState(.script_data);
+        try tokenizer.feed("<!--a" ++ run ++ "--></script>");
+        while (tokenizer.state != .script_data_escaped) _ = try tokenizer.step();
+        const before = tokenizer.pos;
+        _ = try tokenizer.step();
+        try testing.expectEqual(before + run.len, tokenizer.pos);
+    }
+
+    {
+        var tokenizer: Tokenizer = .init(testing.allocator, .{});
+        defer tokenizer.deinit();
+        tokenizer.setState(.script_data);
+        try tokenizer.feed("<!--<script>" ++ run ++ "--></script>");
+        while (tokenizer.state != .script_data_double_escaped) _ = try tokenizer.step();
+        const before = tokenizer.pos;
+        _ = try tokenizer.step();
+        try testing.expectEqual(before + run.len, tokenizer.pos);
     }
 }
 
